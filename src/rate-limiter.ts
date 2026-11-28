@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 Four Bytes
 
+import { createThrottle } from '@four-bytes/opencode-plugin-lib';
 import { logDebugEvent } from './debug-logger';
 
 // ────────────────────────────────────────────────────────────────
@@ -8,54 +9,39 @@ import { logDebugEvent } from './debug-logger';
 // ────────────────────────────────────────────────────────────────
 
 /**
- * Simple in-memory rate limiter that tracks per-session timestamps.
- * Evicts old entries on check.
+ * Per-session rate limiter backed by the shared keyed throttle.
+ * Limits and windows are evaluated per call, so config changes apply
+ * without rebuilding the limiter.
  */
 export class RateLimiter {
-  private sessions: Map<string, number[]> = new Map();
+  private throttle = createThrottle();
 
   /**
    * Check whether an action is allowed for a given session.
    *
-   * @param sessionId  - Unique session identifier
-   * @param limit      - Maximum allowed actions within the window
+   * @param sessionId     - Unique session identifier
+   * @param limit         - Maximum allowed actions within the window
    * @param windowSeconds - Time window in seconds
    * @returns true if the action is allowed, false if rate-limited
    */
   canComment(sessionId: string, limit: number, windowSeconds: number): boolean {
-    const now = Date.now();
-    const cutoff = now - windowSeconds * 1000;
+    const windowMs = windowSeconds * 1000;
+    const allowed = this.throttle.allow(sessionId, { limit, windowMs });
+    const current = this.throttle.count(sessionId, windowMs);
 
-    // Get or create session timestamps
-    let timestamps = this.sessions.get(sessionId);
-    if (!timestamps) {
-      timestamps = [];
-      this.sessions.set(sessionId, timestamps);
-    }
-
-    // Evict old entries
-    const filtered = timestamps.filter(ts => ts > cutoff);
-    this.sessions.set(sessionId, filtered);
-
-    // Check limit
-    if (filtered.length >= limit) {
+    if (!allowed) {
       logDebugEvent('rate_limiter.blocked', {
         sessionId: sessionId.substring(0, 8),
-        current: filtered.length,
+        current,
         limit,
         windowSeconds,
-        oldest: filtered.length > 0 ? new Date(filtered[0]!).toISOString() : null,
       });
       return false;
     }
 
-    // Record this action
-    filtered.push(now);
-    this.sessions.set(sessionId, filtered);
-
     logDebugEvent('rate_limiter.allowed', {
       sessionId: sessionId.substring(0, 8),
-      current: filtered.length,
+      current,
       limit,
     });
     return true;
@@ -65,7 +51,7 @@ export class RateLimiter {
    * Reset a specific session's tracking.
    */
   reset(sessionId: string): void {
-    this.sessions.delete(sessionId);
+    this.throttle.reset(sessionId);
     logDebugEvent('rate_limiter.reset', { sessionId: sessionId.substring(0, 8) });
   }
 
@@ -73,10 +59,7 @@ export class RateLimiter {
    * Get current count for a session (without recording anything).
    */
   getCount(sessionId: string, windowSeconds: number): number {
-    const now = Date.now();
-    const cutoff = now - windowSeconds * 1000;
-    const timestamps = this.sessions.get(sessionId) || [];
-    return timestamps.filter(ts => ts > cutoff).length;
+    return this.throttle.count(sessionId, windowSeconds * 1000);
   }
 }
 
