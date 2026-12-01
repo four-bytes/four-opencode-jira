@@ -10,7 +10,7 @@ const server = await Bun.build({
   entrypoints: ["src/four-opencode-jira.ts"],
   outdir: "dist",
   target: "bun",
-  external: ["@opencode-ai/*"],
+  external: ["@opencode-ai/*", "@opencode/plugin"],
   minify: process.env.NODE_ENV === "production",
 });
 
