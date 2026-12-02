@@ -1,5 +1,5 @@
 /** @jsxImportSource @opentui/solid */
-import { createSignal, onMount } from "solid-js";
+import { createSignal, onCleanup, onMount } from "solid-js";
 import type { TuiPlugin, TuiPluginApi, TuiThemeCurrent } from "@opencode-ai/plugin/tui";
 import { Plugin } from "@opencode/plugin/tui";
 import { statusThemeFromOpencode, type OpencodeThemeColors } from "@four-bytes/opencode-plugin-lib";
@@ -62,6 +62,9 @@ function extractKey(text: string, regex: string): string | null {
 
 export type HostTheme = OpencodeThemeColors | TuiThemeCurrent;
 
+/** Base text colour: V1 `api.theme.current.text` / V2 `context.theme.text.base`. */
+export type HostText = string | TuiThemeCurrent["text"];
+
 /**
  * Normalised host surface — the only thing the view reads, so one render body
  * serves both host generations:
@@ -71,16 +74,27 @@ export type HostTheme = OpencodeThemeColors | TuiThemeCurrent;
  */
 export interface JiraStatusHost {
   readonly theme: HostTheme;
+  /**
+   * Carrier for the theme's base text token, so the issue summary is painted
+   * with the host colour instead of the renderer default: V1
+   * `api.theme.current.text`, V2 `context.theme.text.base`. Same shape as
+   * brain's `BrainStatusHost.text`.
+   */
+  readonly text: HostText;
 }
 
 /** Theme for the view, whichever host supplied it. */
 function statusTheme(host: JiraStatusHost) {
+  // V2's ResolvedTheme is structurally the nested part of OpencodeThemeColors;
+  // V1's flat tokens are the flat part. The library resolves flat → nested.
+  // The cast is the one place where the two shapes meet; mirroring the library
+  // type here would duplicate its token table in this file.
   return statusThemeFromOpencode(host.theme as OpencodeThemeColors);
 }
 
 /** V1 host surface → the normalised one. */
 export function hostFromV1(api: TuiPluginApi): JiraStatusHost {
-  return { theme: api.theme.current };
+  return { theme: api.theme.current, text: api.theme.current.text };
 }
 
 // ── View component ─────────────────────────────────────────
@@ -144,7 +158,11 @@ function JiraView(props: { host: JiraStatusHost }) {
   onMount(() => {
     fetchIssue();
     const timer = setInterval(fetchIssue, REFRESH_INTERVAL_MS);
-    return () => clearInterval(timer);
+    // `onMount`'s return value is not a cleanup in Solid (`onMount` is
+    // `createEffect(() => untrack(fn))`, so the function lands in the effect
+    // node's `value`, never in `Owner.cleanups`). Register it explicitly or the
+    // interval outlives a disposed slot and keeps fetching.
+    onCleanup(() => clearInterval(timer));
   });
 
   const jiraUrl = () => {
@@ -156,9 +174,10 @@ function JiraView(props: { host: JiraStatusHost }) {
 
   // V1 token → V2 token: heading `accent` → `hue.accent[500]`, status
   // `success` → `text.feedback.success.base`, muted `textMuted` →
-  // `text.muted`, error `error` → `text.feedback.error.base`. The summary keeps
-  // the host's default text colour (the status palette has no base text; the
-  // default needs no token read).
+  // `text.muted`, error `error` → `text.feedback.error.base`. The summary uses
+  // the host's base text token (`host.text`), which keeps V1's
+  // `<text fg={theme().text}>` behaviour now that the status palette is the
+  // library's and carries no base text colour.
   return (
     <box flexDirection="column" gap={0}>
       <box flexDirection="row" justifyContent="space-between" width="100%">
@@ -169,7 +188,7 @@ function JiraView(props: { host: JiraStatusHost }) {
       </box>
       {key() && !error() && status() && (
         <box flexDirection="column">
-          <text>{summary()}</text>
+          <text fg={props.host.text}>{summary()}</text>
           <box flexDirection="row" justifyContent="space-between" width="100%">
             <text fg={theme().ok}>{status()}</text>
             <text fg={theme().muted}>{assignee()}</text>
@@ -188,7 +207,10 @@ export function SidebarSlot(props: { host: JiraStatusHost }) {
   if (!showSidebar()) return null;
   const cfg = loadConfig();
   if (!cfg || cfg.enabled === false) {
-    setTimeout(() => setShowSidebar(false), 3000);
+    const timer = setTimeout(() => setShowSidebar(false), 3000);
+    // Same rule as the refresh interval: an unreleased timeout keeps firing
+    // after the slot is disposed (and would flip the module-wide signal).
+    onCleanup(() => clearTimeout(timer));
     return <text fg={statusTheme(props.host).muted}>no jira config</text>;
   }
   return <JiraView host={props.host} />;
@@ -220,7 +242,7 @@ const tui: TuiPlugin = (api) => {
 export const v2Plugin = Plugin.define({
   id: "four-opencode-jira",
   setup(context) {
-    const host: JiraStatusHost = { theme: context.theme };
+    const host: JiraStatusHost = { theme: context.theme, text: context.theme.text.base };
     return context.ui.slot({
       append: "sidebar.content",
       render: () => <SidebarSlot host={host} />,
