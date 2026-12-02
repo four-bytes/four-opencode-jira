@@ -1,6 +1,6 @@
 {
   "name": "@four-bytes/four-opencode-jira",
-  "version": "0.7.2",
+  "version": "0.8.1",
   "description": "Jira REST API integration tools for opencode agents — issue create/read, description editing, comments, transitions, assignment, search, progress sync, and config validation; project-local .opencode/jira.json config, optional hook automation. Source: Perplexity P49.",
   "license": "Apache-2.0",
   "type": "module",
@@ -29,7 +29,8 @@
   "dependencies": {
     "@four-bytes/opencode-plugin-lib": "github:four-bytes/four-opencode-plugin-lib#v0.13.0",
     "@opencode-ai/plugin": "^1.15.13",
-    "@opentui/solid": "^0.4.5",
+    "@opencode/plugin": "2.4.3",
+    "@opentui/solid": ">=0.8.0",
     "solid-js": "^1.9.12"
   },
   "devDependencies": {
