@@ -126,7 +126,10 @@ for (const tool of registered) {
   if ("$schema" in tool.input) fail(`${tool.name}: schema leaks $schema`);
 }
 if (!hooks.has("execute.after")) fail("V2 execute.after hook not registered");
-if (typeof cleanup === "function") await cleanup();
+if (typeof cleanup !== "function") {
+  fail("V2 setup returned no cleanup/disposer function");
+}
+await cleanup();
 
 console.log("OK: V1 + V2 entrypoints behave");
 EOF

@@ -49,7 +49,8 @@ const v2Plugin = define({
 });
 
 // ────────────────────────────────────────────────────────────────
-// V1 — object entrypoint, OpenCode >= 1.18.29 (also the classic function form)
+// V1 — the `{ id, server }` form is read by the V1 host and declared by
+// @opencode-ai/plugin since 1.15.13; V2 reads the `setup` form above.
 // ────────────────────────────────────────────────────────────────
 
 const server: V1Plugin = async (_ctx) => {

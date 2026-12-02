@@ -14,8 +14,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import plugin from '../src/four-opencode-jira';
+import * as debugLogger from '../src/debug-logger';
 import { defaultRateLimiter } from '../src/rate-limiter';
-import { JIRA_TOOLS, type V2ToolRegistration } from '../src/tool-registry';
+import { JIRA_TOOLS, toV2Registration, type V2ToolRegistration } from '../src/tool-registry';
+import { tool } from '@opencode-ai/plugin';
 
 const previousEnv = {
   JIRA_BASE_URL: process.env.JIRA_BASE_URL,
@@ -190,6 +192,55 @@ describe('V2 setup', () => {
     if (typeof cleanup === 'function') await cleanup();
   });
 
+  it('coerces through the captured zod schema and rejects malformed input', async () => {
+    const { ctx, registered } = createFakeContext(workDir);
+    const cleanup = await setupPlugin(ctx);
+
+    // Any network attempt is a hard failure.
+    globalThis.fetch = (() => {
+      throw new Error('fetch must not be called');
+    }) as unknown as typeof fetch;
+
+    // (a) Coercion: `toV2Registration` is the adapter the plugin uses, and it
+    // re-parses through the definition's zod object. None of the 13 Jira
+    // schemas coerce (they use strict `string()`/`number()`), so probe the
+    // adapter with a schema that does and assert the parsed value arrives.
+    const probe = toV2Registration(
+      'coercion_probe',
+      tool({
+        description: 'coercion probe',
+        args: {
+          count: tool.schema.coerce.number(),
+          name: tool.schema.string(),
+        },
+        async execute(args) {
+          return `count=${args.count} type=${typeof args.count} name=${args.name}`;
+        },
+      }),
+      workDir,
+    );
+
+    await expect(probe.execute({ count: '7', name: 'x' }, makeToolContext())).resolves.toEqual({
+      content: 'count=7 type=number name=x',
+    });
+
+    // (b) Invalid payload: a real registration rejects through zod instead of
+    // proceeding with `undefined` args.
+    const getIssue = registered.find((tool) => tool.name === 'jira_get_issue');
+    expect(getIssue).toBeDefined();
+    await expect(getIssue!.execute({}, makeToolContext())).rejects.toThrow();
+
+    // A numeric string for a strict `number()` field is rejected, not silently
+    // coerced.
+    const search = registered.find((tool) => tool.name === 'jira_search_issues');
+    expect(search).toBeDefined();
+    await expect(
+      search!.execute({ jql: 'text ~ "x"', maxResults: '10' }, makeToolContext()),
+    ).rejects.toThrow();
+
+    if (typeof cleanup === 'function') await cleanup();
+  });
+
   it('cleanup resets the shared rate limiter and stays idempotent', async () => {
     const resetSpy = spyOn(defaultRateLimiter, 'reset');
     try {
@@ -206,26 +257,53 @@ describe('V2 setup', () => {
     }
   });
 
-  it('registers the execute.after hook and survives every event shape', async () => {
+  it('registers the execute.after hook and reports Jira completions only', async () => {
     const { ctx, hooks } = createFakeContext(workDir);
     const cleanup = await setupPlugin(ctx);
+    const logSpy = spyOn(debugLogger, 'logDebugEvent');
 
-    expect(hooks.has('execute.after')).toBe(true);
-    const after = hooks.get('execute.after')!;
+    try {
+      expect(hooks.has('execute.after')).toBe(true);
+      const after = hooks.get('execute.after')!;
 
-    const base = {
-      codemode: false,
-      sessionID: 'session',
-      agent: 'build',
-      messageID: 'message',
-      id: 'call-1',
-      input: {},
-    };
+      const base = {
+        codemode: false,
+        sessionID: 'session',
+        agent: 'build',
+        messageID: 'message',
+        id: 'call-1',
+        input: {},
+      };
 
-    await after({ ...base, tool: 'jira_get_issue', status: 'completed', result: { content: 'ok' } });
-    await after({ ...base, tool: 'jira_get_issue', status: 'error', error: { message: 'boom' } });
-    await after({ ...base, tool: 'bash', status: 'completed', result: { content: 'not jira' } });
+      await after({ ...base, tool: 'jira_get_issue', status: 'completed', result: { content: 'ok' } });
+      await after({ ...base, tool: 'jira_get_issue', status: 'error', error: { message: 'boom' } });
+      await after({ ...base, tool: 'bash', status: 'completed', result: { content: 'not jira' } });
 
-    if (typeof cleanup === 'function') await cleanup();
+      // The hook's effect is observable: both Jira events are logged with the
+      // right error flag, and the non-Jira tool is skipped.
+      expect(logSpy).toHaveBeenCalledTimes(2);
+      expect(logSpy).toHaveBeenNthCalledWith(1, 'hook.tool_execute_after', {
+        tool: 'jira_get_issue',
+        sessionId: 'session',
+        hasError: false,
+      });
+      expect(logSpy).toHaveBeenNthCalledWith(2, 'hook.tool_execute_after', {
+        tool: 'jira_get_issue',
+        sessionId: 'session',
+        hasError: true,
+      });
+
+      // A throwing logger must not escape the hook, but the assertions above
+      // prove the hook body actually ran.
+      logSpy.mockImplementation(() => {
+        throw new Error('log sink down');
+      });
+      await expect(
+        after({ ...base, tool: 'jira_get_issue', status: 'completed', result: { content: 'ok' } }),
+      ).resolves.toBeUndefined();
+    } finally {
+      logSpy.mockRestore();
+      if (typeof cleanup === 'function') await cleanup();
+    }
   });
 });

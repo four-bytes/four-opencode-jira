@@ -61,6 +61,8 @@ export function createJiraHooks(): Partial<Hooks> {
      * Does NOT auto-comment unless config explicitly allows.
      */
     'tool.execute.after': async (input, output) => {
+      // Cheap prefix check first: never scan output for non-Jira tools.
+      if (!input.tool.startsWith('jira_')) return;
       try {
         recordToolExecuteAfter(
           input.tool,
@@ -137,6 +139,8 @@ function v2ResultText(result: V2ToolResult): string {
  */
 export async function registerJiraHooksV2(ctx: V2ToolHookContext): Promise<void> {
   await ctx.tool.hook('execute.after', async (event) => {
+    // Cheap prefix check first: never build the result text for non-Jira tools.
+    if (!event.tool.startsWith('jira_')) return;
     try {
       const hasError =
         event.status === 'error' ||
