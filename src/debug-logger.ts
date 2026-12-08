@@ -1,6 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Four Bytes
+
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { redactSecrets } from "./redact";
 
 export interface DebugEvent {
   ts: number;
@@ -34,7 +38,7 @@ export function logDebugEvent(
   try {
     ensureDir();
     const event: DebugEvent = { ts: Date.now(), type, ...payload };
-    const line = JSON.stringify(event) + "\n";
+    const line = redactSecrets(JSON.stringify(event)) + "\n";
     appendFileSync(getLogPath(), line, "utf-8");
   } catch {
     // Silent — never throw from debug logger

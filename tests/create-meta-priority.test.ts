@@ -6,12 +6,13 @@
 // Global fetch is stubbed; config lives in a temp dir.
 // ---------------------------------------------------------------------------
 
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { jiraGetCreateMetaTool } from '../src/tools/jira-get-create-meta';
 import { jiraCreateIssueTool } from '../src/tools/jira-create-issue';
+import { clearMetadataCache } from '../src/jira-client';
 
 const realFetch = globalThis.fetch;
 const savedEnv = {
@@ -87,6 +88,12 @@ afterEach(() => {
   globalThis.fetch = realFetch;
 });
 
+// The metadata cache is process-wide; per-test fixtures use different
+// allowedValues, so it must be cleared before every case.
+beforeEach(() => {
+  clearMetadataCache();
+});
+
 afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
   rmSync(assigneeDir, { recursive: true, force: true });
@@ -95,6 +102,7 @@ afterAll(() => {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
+  clearMetadataCache();
   globalThis.fetch = realFetch;
 });
 

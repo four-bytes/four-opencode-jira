@@ -53,11 +53,20 @@ Create `.opencode/jira.json` in your project:
 | `transitions.enabled` | boolean | `false` | Enable status transitions |
 | `comments.enabled` | boolean | `true` | Enable auto-comments |
 | `sprint.boardId` | number | — | Agile board id used as the default for the sprint tools |
+| `profile` | string | `"write"` | Access profile: `read`/`diagnostic` block all mutations (reads stay allowed) |
+| `http.timeoutMs` | number | `30000` | Per-request timeout in milliseconds |
+| `http.readRetries` | number | `2` | Extra attempts for GET/read requests only (never mutations) |
+| `cache.metadataTtlSeconds` | number | `300` | TTL for the targeted create-metadata cache; `0` disables it |
 
 The legacy `workflow.currentSprint.boardId` is still read as a fallback;
 `workflow.currentSprint.id` is obsolete and ignored.
 
 Credentials priority: JSON file > environment variables.
+
+Every request carries an explicit timeout. Network errors and `429`/`502`/`503`/`504`
+responses are retried with exponential backoff for idempotent GETs only — mutations
+are never retried blindly. Response bodies that feed an error or a debug log are
+redacted before they leave the client.
 
 ## Tools
 
