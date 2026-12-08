@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.12.0] — 2026-12-08
+
+### Added
+
+- `jira_get_create_meta` (#61) lists the system `priority` field's allowed
+  values from the create screen metadata (or states that priority is not
+  exposed on the screen).
+- `jira_create_issue` (#61) validates a supplied `priority` against the create
+  metadata before creating the issue. Unknown values are rejected with the
+  allowed list and no issue is created; a valid value is sent using the
+  canonical Jira name (so lowercase input becomes the exact case).
+
+### Changed
+
+- `jira_create_issue` omits the `priority` field entirely when no priority is
+  given and performs no create-metadata request in that case.
+- `jira_search_users` (#61): a 403 on `/rest/api/3/users/search` retries
+  `/rest/api/3/user/search?query=...&maxResults=50` once. If both end in 403,
+  the tool returns an actionable scope/permission message (assign by account
+  id or set `assigneeAccountId`) instead of the raw response body.
+
+### Notes
+
+- Priority validation is best effort: when the create metadata is unavailable
+  or the issue type cannot be resolved, the user-supplied priority is passed
+  through unchanged and creation is not blocked.
+- Version and server version bumped to `0.12.0`.
+
 ## [0.11.0] — 2026-12-08
 
 ### Added

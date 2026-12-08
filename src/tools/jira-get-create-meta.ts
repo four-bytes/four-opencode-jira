@@ -5,6 +5,7 @@ import { tool } from '@opencode-ai/plugin';
 import { loadConfig } from '../config';
 import { createJiraClient } from '../jira-client';
 import { logDebugEvent } from '../debug-logger';
+import { priorityOptions } from '../create-meta';
 import type { CreateMetaField } from '../types';
 
 export const jiraGetCreateMetaTool = tool({
@@ -80,6 +81,15 @@ export const jiraGetCreateMetaTool = tool({
         custom.forEach(f => {
           lines.push(`  - ${f.name} [${f.fieldId}] (${typeLabel(f)})${options(f)}${f.required ? ' *required*' : ''}`);
         });
+      }
+
+      lines.push('');
+      const priorities = priorityOptions(meta.fields);
+      if (priorities.length === 0) {
+        lines.push('Priority values: (not exposed on this create screen)');
+      } else {
+        lines.push(`Priority values (${priorities.length}):`);
+        priorities.forEach(p => lines.push(`  - ${p.value}`));
       }
 
       lines.push('');

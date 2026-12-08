@@ -347,6 +347,81 @@ describe('JiraClient.searchIssues', () => {
 });
 
 // ────────────────────────────────────────────────────────────────
+// JiraClient.searchUsers — /users/search with /user/search fallback
+// ────────────────────────────────────────────────────────────────
+
+describe('JiraClient.searchUsers', () => {
+  const client = new JiraClient('https://jira.example.com', 'user@example.com', 'secret');
+  const realFetch = globalThis.fetch;
+
+  afterEach(() => { globalThis.fetch = realFetch; });
+
+  function stubResponses(handler: (url: string, init: RequestInit) => Response) {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      calls.push({ url: String(url), init });
+      return handler(String(url), init);
+    }) as unknown as typeof fetch;
+    return calls;
+  }
+
+  it('retries /user/search after a 403 and reports the permission hint when both fail', async () => {
+    const calls = stubResponses(() => new Response('{"errorMessages":["permission"]}', {
+      status: 403,
+      headers: { 'Content-Type': 'application/json' },
+    }));
+
+    const result = await client.searchUsers('robby');
+
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.url).toContain('/rest/api/3/users/search?query=robby');
+    expect(calls[1]!.url).toContain('/rest/api/3/user/search?query=robby&maxResults=50');
+
+    expect('error' in result).toBe(true);
+    if (!('error' in result)) return;
+    expect(result.status).toBe(403);
+    expect(result.message).toContain('assigneeAccountId');
+    expect(result.message).toContain('no user-search permission');
+  });
+
+  it('returns the user array when the fallback succeeds', async () => {
+    const calls = stubResponses((url) => {
+      if (url.includes('/users/search')) {
+        return new Response('{"errorMessages":["permission"]}', { status: 403 });
+      }
+      return new Response(JSON.stringify([{ accountId: 'acc-1', displayName: 'Robby' }]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    const result = await client.searchUsers('robby');
+
+    expect(calls).toHaveLength(2);
+    expect('error' in result).toBe(false);
+    if ('error' in result) return;
+    expect(result).toHaveLength(1);
+    expect(result[0]!.accountId).toBe('acc-1');
+  });
+
+  it('keeps the generic error for a non-403 response and does not fall back', async () => {
+    const calls = stubResponses(() => new Response('{"errorMessages":["boom"]}', {
+      status: 500,
+      headers: { 'Content-Type': 'application/json' },
+    }));
+
+    const result = await client.searchUsers('robby');
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toContain('/rest/api/3/users/search');
+    expect('error' in result).toBe(true);
+    if (!('error' in result)) return;
+    expect(result.status).toBe(500);
+    expect(result.message).toContain('Jira API error 500');
+  });
+});
+
+// ────────────────────────────────────────────────────────────────
 // JiraClient create metadata — issue types + fields
 // ────────────────────────────────────────────────────────────────
 
