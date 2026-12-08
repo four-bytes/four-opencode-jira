@@ -429,3 +429,226 @@ describe('JiraClient.getCreateMetaFields', () => {
     expect(result.fields[1]!.allowedValues?.[0]?.value).toBe('High');
   });
 });
+
+// ────────────────────────────────────────────────────────────────
+// JiraClient Agile sprint support
+// ────────────────────────────────────────────────────────────────
+
+describe('JiraClient.listSprints', () => {
+  const client = new JiraClient('https://jira.example.com', 'user@example.com', 'secret');
+  const realFetch = globalThis.fetch;
+
+  function stubSequence(bodies: unknown[]) {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      calls.push({ url: String(url), init });
+      const body = bodies[Math.min(calls.length - 1, bodies.length - 1)];
+      return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as unknown as typeof fetch;
+    return calls;
+  }
+
+  afterEach(() => { globalThis.fetch = realFetch; });
+
+  it('hits the board sprint endpoint with state and maps fields', async () => {
+    const calls = stubSequence([{
+      values: [{
+        id: 5331,
+        name: 'November 2026',
+        state: 'active',
+        startDate: '2026-10-26T00:00:00.000Z',
+        endDate: '2026-11-08T00:00:00.000Z',
+        originBoardId: 916,
+        goal: 'Ship the sprint tools',
+      }],
+      isLast: true,
+    }]);
+
+    const result = await client.listSprints(916);
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toContain('/rest/agile/1.0/board/916/sprint?state=active,future');
+    expect('error' in result).toBe(false);
+    if ('error' in result) return;
+    expect(result.sprints).toHaveLength(1);
+    expect(result.sprints[0]).toMatchObject({
+      id: 5331,
+      name: 'November 2026',
+      state: 'active',
+      originBoardId: 916,
+      goal: 'Ship the sprint tools',
+    });
+  });
+
+  it('paginates while isLast is false', async () => {
+    const calls = stubSequence([
+      { values: [{ id: 1, name: 'One', state: 'active' }], isLast: false },
+      { values: [{ id: 2, name: 'Two', state: 'future' }], isLast: true },
+    ]);
+
+    const result = await client.listSprints(916);
+
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.url).toContain('startAt=1');
+    if ('error' in result) return;
+    expect(result.sprints.map((sprint) => sprint.id)).toEqual([1, 2]);
+  });
+
+  it('returns a structured error on a non-OK response', async () => {
+    globalThis.fetch = (async () =>
+      new Response('{"errorMessages":["no board"]}', { status: 404 })) as unknown as typeof fetch;
+
+    const result = await client.listSprints(916);
+
+    expect('error' in result).toBe(true);
+    if (!('error' in result)) return;
+    expect(result.status).toBe(404);
+  });
+});
+
+describe('JiraClient.getSprint', () => {
+  const client = new JiraClient('https://jira.example.com', 'user@example.com', 'secret');
+  const realFetch = globalThis.fetch;
+
+  function stubFetch(body: unknown, status = 200) {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      calls.push({ url: String(url), init });
+      return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+    }) as unknown as typeof fetch;
+    return calls;
+  }
+
+  afterEach(() => { globalThis.fetch = realFetch; });
+
+  it('fetches one sprint and parses id/name/state', async () => {
+    const calls = stubFetch({ id: 5331, name: 'November 2026', state: 'future', originBoardId: 916 });
+
+    const result = await client.getSprint(5331);
+
+    expect(calls[0]!.url).toBe('https://jira.example.com/rest/agile/1.0/sprint/5331');
+    expect('error' in result).toBe(false);
+    if ('error' in result) return;
+    expect(result.id).toBe(5331);
+    expect(result.name).toBe('November 2026');
+    expect(result.state).toBe('future');
+  });
+
+  it('returns a structured error for a bad URL instead of throwing', async () => {
+    globalThis.fetch = (async () => { throw new Error('fetch failed'); }) as unknown as typeof fetch;
+    const broken = new JiraClient('https://does-not-exist.invalid', 'u@e.com', 'p');
+
+    const result = await broken.getSprint(5331);
+
+    expect('error' in result).toBe(true);
+  });
+});
+
+describe('JiraClient.assignIssuesToSprint', () => {
+  const client = new JiraClient('https://jira.example.com', 'user@example.com', 'secret');
+  const realFetch = globalThis.fetch;
+
+  afterEach(() => { globalThis.fetch = realFetch; });
+
+  it('refuses a closed sprint and does not POST', async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      calls.push({ url: String(url), init });
+      return new Response(JSON.stringify({ id: 5331, name: 'November 2026', state: 'closed' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as unknown as typeof fetch;
+
+    const result = await client.assignIssuesToSprint(5331, ['SESSION-1']);
+
+    expect('error' in result).toBe(true);
+    if (!('error' in result)) return;
+    expect(result.message).toContain('closed');
+    // Only the getSprint lookup ran; no POST to /sprint/5331/issue.
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.init.method).toBe('GET');
+    expect(calls.some((call) => call.init.method === 'POST')).toBe(false);
+  });
+
+  it('POSTs the issue list and reports present/missing from verification', async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      const u = String(url);
+      calls.push({ url: u, init });
+
+      if (init.method === 'GET' && u.endsWith('/rest/agile/1.0/sprint/5331')) {
+        return new Response(JSON.stringify({ id: 5331, name: 'November 2026', state: 'future' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (init.method === 'POST' && u.endsWith('/rest/agile/1.0/sprint/5331/issue')) {
+        return new Response(null, { status: 204 });
+      }
+      if (init.method === 'GET' && u.includes('/rest/agile/1.0/sprint/5331/issue?jql=')) {
+        return new Response(JSON.stringify({ issues: [{ key: 'SESSION-1' }, { key: 'SESSION-2' }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('unexpected', { status: 500 });
+    }) as unknown as typeof fetch;
+
+    const result = await client.assignIssuesToSprint(5331, ['SESSION-1', 'SESSION-2', 'SESSION-3']);
+
+    expect('error' in result).toBe(false);
+    if ('error' in result) return;
+    expect(result.sprintName).toBe('November 2026');
+    expect(result.accepted).toEqual(['SESSION-1', 'SESSION-2', 'SESSION-3']);
+    expect(result.present).toEqual(['SESSION-1', 'SESSION-2']);
+    expect(result.missing).toEqual(['SESSION-3']);
+
+    const post = calls.find((call) => call.init.method === 'POST');
+    expect(post).toBeDefined();
+    expect(JSON.parse(String(post!.init.body))).toEqual({ issues: ['SESSION-1', 'SESSION-2', 'SESSION-3'] });
+  });
+
+  it('keeps accepted keys and sets verificationError when verification fails', async () => {
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      const u = String(url);
+      if (init.method === 'GET' && u.endsWith('/rest/agile/1.0/sprint/5331')) {
+        return new Response(JSON.stringify({ id: 5331, name: 'November 2026', state: 'active' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (init.method === 'POST') return new Response(null, { status: 204 });
+      return new Response('verify failed', { status: 500 });
+    }) as unknown as typeof fetch;
+
+    const result = await client.assignIssuesToSprint(5331, ['SESSION-1']);
+
+    expect('error' in result).toBe(false);
+    if ('error' in result) return;
+    expect(result.accepted).toEqual(['SESSION-1']);
+    expect(result.missing).toEqual([]);
+    expect(result.verificationError).toBeTruthy();
+  });
+
+  it('returns a structured error for a bad URL instead of throwing', async () => {
+    globalThis.fetch = (async () => { throw new Error('fetch failed'); }) as unknown as typeof fetch;
+    const broken = new JiraClient('https://does-not-exist.invalid', 'u@e.com', 'p');
+
+    const result = await broken.assignIssuesToSprint(5331, ['SESSION-1']);
+
+    expect('error' in result).toBe(true);
+  });
+
+  it('rejects an empty issue list without a request', async () => {
+    let called = false;
+    globalThis.fetch = (async () => { called = true; return new Response('', { status: 200 }); }) as unknown as typeof fetch;
+
+    const result = await client.assignIssuesToSprint(5331, []);
+
+    expect('error' in result).toBe(true);
+    if (!('error' in result)) return;
+    expect(result.status).toBe(0);
+    expect(called).toBe(false);
+  });
+});

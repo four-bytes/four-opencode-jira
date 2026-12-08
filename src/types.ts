@@ -25,6 +25,10 @@ export interface TransitionsConfig {
   mapping: Record<string, string>;
 }
 
+export interface SprintConfig {
+  boardId?: number;
+}
+
 export interface JiraConfig {
   enabled: boolean;
   projectKey: string;
@@ -40,6 +44,13 @@ export interface JiraConfig {
   issueKeyDetection: IssueKeyDetectionConfig;
   comments: CommentsConfig;
   transitions: TransitionsConfig;
+  /** Default Agile board used by the sprint tools. */
+  sprint?: SprintConfig;
+  /**
+   * Legacy sprint configuration. Only `boardId` is read; the old
+   * `currentSprint.id` field is obsolete.
+   */
+  workflow?: { currentSprint?: { boardId?: number; name?: string } };
 }
 
 export const DEFAULT_CONFIG: JiraConfig = {
@@ -155,6 +166,33 @@ export interface JiraError {
   error: true;
   status: number;
   message: string;
+}
+
+// ────────────────────────────────────────────────────────────────
+// Jira Agile (sprint) Types
+// ────────────────────────────────────────────────────────────────
+
+export interface Sprint {
+  id: number;
+  name: string;
+  state: string;
+  startDate?: string;
+  endDate?: string;
+  originBoardId?: number;
+  goal?: string;
+}
+
+export interface SprintListResult {
+  sprints: Sprint[];
+}
+
+export interface SprintAssignResult {
+  sprintId: number;
+  sprintName: string;
+  accepted: string[];
+  present: string[];
+  missing: string[];
+  verificationError?: string;
 }
 
 // ────────────────────────────────────────────────────────────────

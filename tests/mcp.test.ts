@@ -22,6 +22,7 @@ const MUTATING = [
   'jira_assign_issue',
   'jira_create_issue',
   'jira_edit_description',
+  'jira_sprint_assign',
   'jira_sync_progress',
   'jira_transition_issue',
 ] as const;
@@ -33,6 +34,7 @@ const READ_ONLY = [
   'jira_get_transitions',
   'jira_search_issues',
   'jira_search_users',
+  'jira_sprint_list',
   'jira_validate_config',
 ] as const;
 
@@ -104,21 +106,21 @@ describe('mcp server over an in-memory transport', () => {
       const names = tools.map((tool) => tool.name).sort();
 
       expect(names).toEqual(Object.keys(JIRA_TOOLS).sort());
-      expect(names.length).toBe(13);
+      expect(names.length).toBe(15);
       expect(conn.built.skipped).toEqual([]);
     } finally {
       await conn.close();
     }
   });
 
-  test('read-only mode lists 7 tools and withholds every mutating tool', async () => {
+  test('read-only mode lists 8 tools and withholds every mutating tool', async () => {
     const conn = await connect({ root: project, readOnly: true });
     try {
       const { tools } = await conn.client.listTools();
       const names = tools.map((tool) => tool.name).sort();
 
       expect(names).toEqual([...READ_ONLY]);
-      expect(conn.built.skipped.length).toBe(6);
+      expect(conn.built.skipped.length).toBe(7);
 
       // Absent from tools/list, not merely rejected at call time.
       for (const mutating of MUTATING) {

@@ -1,6 +1,6 @@
 # @four-bytes/four-opencode-jira
 
-> Jira REST API integration for opencode agents — 13 tools for issues, comments, transitions, and assignment with TUI sidebar.
+> Jira REST API integration for opencode agents — 15 tools for issues, comments, transitions, assignment, and sprints with TUI sidebar.
 
 [![npm](https://img.shields.io/npm/v/@four-bytes/four-opencode-jira)](https://www.npmjs.com/package/@four-bytes/four-opencode-jira)
 [![license](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
@@ -51,6 +51,10 @@ Create `.opencode/jira.json` in your project:
 | `apiToken` | string | env `JIRA_API_TOKEN` | API token from id.atlassian.com (inline or env) |
 | `transitions.enabled` | boolean | `false` | Enable status transitions |
 | `comments.enabled` | boolean | `true` | Enable auto-comments |
+| `sprint.boardId` | number | — | Agile board id used as the default for the sprint tools |
+
+The legacy `workflow.currentSprint.boardId` is still read as a fallback;
+`workflow.currentSprint.id` is obsolete and ignored.
 
 Credentials priority: JSON file > environment variables.
 
@@ -69,8 +73,10 @@ Credentials priority: JSON file > environment variables.
 | `jira_extract_issue_key` | Detect issue key from branch name, CWD, or text |
 | `jira_sync_progress` | Post progress comment + optional status transition |
 | `jira_validate_config` | Validate config file, credentials, API connectivity |
-| `jira_create_issue` | Create a new issue (summary, markdown description, type, priority, labels, assignee, custom fields) |
+| `jira_create_issue` | Create a new issue (summary, markdown description, type, priority, labels, assignee, custom fields); optionally moves it into a sprint via the Agile API |
 | `jira_get_create_meta` | List required fields + allowed values for issue creation in a project/issue type |
+| `jira_sprint_list` | List active/future (optionally closed) sprints for an Agile board (read-only) |
+| `jira_sprint_assign` | Move issues into an active/future sprint via the Agile API, with per-issue verification; refuses closed sprints |
 
 ### `jira_add_comment` — ADF formatting
 
@@ -94,8 +100,8 @@ Shows current Jira issue from git branch name. Clickable issue key opens in brow
 
 ## MCP server (Claude Code and other clients)
 
-All 13 tools exist in this MCP entry, but only the 7 read-only ones are served by
-default; the 6 mutating tools appear only with `--allow-write`. The adapter lives
+All 15 tools exist in this MCP entry, but only the 8 read-only ones are served by
+default; the 7 mutating tools appear only with `--allow-write`. The adapter lives
 in this repo on purpose: the tool schemas and their Zod → JSON-Schema conversion
 must share one `zod` instance, otherwise every `.describe()` silently disappears.
 A group inside a multi-server plugin would serialise our schemas with a foreign
@@ -109,7 +115,7 @@ bun dist/mcp.js --root "$CLAUDE_PROJECT_DIR"
 # what would be served in the current mode
 bun dist/mcp.js --root "$CLAUDE_PROJECT_DIR" --list-tools
 
-# opt in to writes (comment, assign, create, edit description, sync progress, transition)
+# opt in to writes (comment, assign, create, edit description, sync progress, transition, sprint assign)
 bun dist/mcp.js --root "$CLAUDE_PROJECT_DIR" --allow-write
 ```
 
@@ -129,7 +135,7 @@ Configuration and credentials are unchanged: config is read from
 `<root>/.opencode/jira.json` and the secrets come from the environment variables
 that file names (`baseUrlEnv`/`emailEnv`/`apiTokenEnv`, default `JIRA_BASE_URL`,
 `JIRA_EMAIL`, `JIRA_API_TOKEN`) — they are never part of the MCP JSON. Read-only is
-the default: the six mutating tools are not registered at all, so they never appear
+the default: the seven mutating tools are not registered at all, so they never appear
 in `tools/list`. stdout carries JSON-RPC only; all diagnostics go to stderr.
 
 ## Contributing

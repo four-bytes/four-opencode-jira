@@ -136,7 +136,7 @@ Flags:
                    are absent from tools/list.
   --allow-write    Opt out of read-only mode and register mutating tools
                    (comment, assign, create, edit description, sync progress,
-                   transition).
+                   transition, sprint assign).
   --list-tools     Print the tool list for the current mode, then exit 0.
   -h, --help       Print this help, then exit 0.
 
