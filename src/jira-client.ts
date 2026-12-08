@@ -43,9 +43,31 @@ function toSprint(raw: AgileSprint): Sprint {
   return sprint;
 }
 
+/**
+ * Extract short, human-readable `errorMessages` from a Jira JSON body.
+ * Returns an empty string when the body is not JSON or carries no messages,
+ * so callers never echo the raw response wrapper.
+ */
+function errorMessagesSummary(body: string): string {
+  if (!body) return '';
+  try {
+    const parsed = JSON.parse(body) as { errorMessages?: unknown };
+    if (!Array.isArray(parsed.errorMessages)) return '';
+    return parsed.errorMessages
+      .filter((message): message is string => typeof message === 'string' && message.trim() !== '')
+      .slice(0, 3)
+      .join('; ')
+      .slice(0, 200)
+      .trim();
+  } catch {
+    return '';
+  }
+}
+
 /** The single actionable 403 message for a token without user-search scope. */
 function userSearchForbidden(body: string): JiraError {
-  const detail = body ? ` (${body.substring(0, 200)})` : '';
+  const summary = errorMessagesSummary(body);
+  const detail = summary ? ` (${summary})` : '';
   return {
     error: true,
     status: 403,

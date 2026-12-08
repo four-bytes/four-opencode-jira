@@ -22,6 +22,7 @@ const savedEnv = {
 
 let dir: string;
 let assigneeDir: string;
+let invalidAssigneeDir: string;
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -70,6 +71,13 @@ beforeAll(() => {
     JSON.stringify({ projectKey: 'SESSION', assigneeAccountId: 'acc-123' }),
   );
 
+  invalidAssigneeDir = mkdtempSync(join(tmpdir(), 'four-jira-assignee-invalid-'));
+  mkdirSync(join(invalidAssigneeDir, '.opencode'), { recursive: true });
+  writeFileSync(
+    join(invalidAssigneeDir, '.opencode', 'jira.json'),
+    JSON.stringify({ projectKey: 'SESSION', assigneeAccountId: 123 }),
+  );
+
   process.env.JIRA_BASE_URL = 'https://jira.example.com';
   process.env.JIRA_EMAIL = 'user@example.com';
   process.env.JIRA_API_TOKEN = 'secret';
@@ -82,6 +90,7 @@ afterEach(() => {
 afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
   rmSync(assigneeDir, { recursive: true, force: true });
+  rmSync(invalidAssigneeDir, { recursive: true, force: true });
   for (const [key, value] of Object.entries(savedEnv)) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
@@ -260,6 +269,48 @@ describe('jira_create_issue priority validation', () => {
     expect(out).not.toContain('Jira API error 400');
   });
 
+  it('keeps the generic error when validation ran and Jira still rejects the priority', async () => {
+    installFetch((url, init) => {
+      if (init.method === 'GET' && url.includes(FIELDS_MATCH)) {
+        return fieldsResponse([{ id: '2', name: 'Medium' }]);
+      }
+      if (init.method === 'GET' && url.includes(TYPES_MATCH)) return typesResponse();
+      if (init.method === 'POST' && url.endsWith('/rest/api/3/issue')) {
+        return json({ errorMessages: ['Die ausgewählte Priorität ist ungültig.'] }, 400);
+      }
+      return undefined;
+    });
+
+    const out = await jiraCreateIssueTool.execute(
+      { projectKey: 'SESSION', summary: 'Test', priority: 'Medium' },
+      ctxFor(dir),
+    ) as string;
+
+    expect(out).toContain('Error creating issue:');
+    expect(out).not.toContain('Jira rejected the priority');
+  });
+
+  it('keeps the generic error for an unrelated 400 after validation succeeded', async () => {
+    installFetch((url, init) => {
+      if (init.method === 'GET' && url.includes(FIELDS_MATCH)) {
+        return fieldsResponse([{ id: '2', name: 'Medium' }]);
+      }
+      if (init.method === 'GET' && url.includes(TYPES_MATCH)) return typesResponse();
+      if (init.method === 'POST' && url.endsWith('/rest/api/3/issue')) {
+        return json({ errorMessages: ['Feld X ist ungültig.'] }, 400);
+      }
+      return undefined;
+    });
+
+    const out = await jiraCreateIssueTool.execute(
+      { projectKey: 'SESSION', summary: 'Test', priority: 'Medium' },
+      ctxFor(dir),
+    ) as string;
+
+    expect(out).toContain('Error creating issue:');
+    expect(out).not.toContain('Jira rejected the priority');
+  });
+
   it('uses assigneeAccountId when no assignee argument is given', async () => {
     const calls = installFetch((url, init) => {
       if (init.method === 'POST' && url.endsWith('/rest/api/3/issue')) {
@@ -296,6 +347,25 @@ describe('jira_create_issue priority validation', () => {
     const create = calls.find((call) => call.init.method === 'POST' && call.url.endsWith('/rest/api/3/issue'));
     expect(create).toBeDefined();
     expect(JSON.parse(String(create!.init.body)).fields.assignee).toEqual({ id: 'acc-999' });
+  });
+
+  it('ignores a non-string assigneeAccountId and creates without an assignee', async () => {
+    const calls = installFetch((url, init) => {
+      if (init.method === 'POST' && url.endsWith('/rest/api/3/issue')) {
+        return json({ id: '32', key: 'SESSION-32', self: 'x' }, 201);
+      }
+      return undefined;
+    });
+
+    const out = await jiraCreateIssueTool.execute(
+      { projectKey: 'SESSION', summary: 'Assigned by invalid config' },
+      ctxFor(invalidAssigneeDir),
+    ) as string;
+
+    expect(out).toContain('Issue created: SESSION-32');
+    const create = calls.find((call) => call.init.method === 'POST' && call.url.endsWith('/rest/api/3/issue'));
+    expect(create).toBeDefined();
+    expect('assignee' in JSON.parse(String(create!.init.body)).fields).toBe(false);
   });
 
   it('does not call createmeta and sends no priority when omitted', async () => {

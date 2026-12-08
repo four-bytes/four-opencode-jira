@@ -382,6 +382,8 @@ describe('JiraClient.searchUsers', () => {
     expect(result.status).toBe(403);
     expect(result.message).toContain('assigneeAccountId');
     expect(result.message).toContain('no user-search permission');
+    expect(result.message).toContain('error.no-permission');
+    expect(result.message).not.toContain('{"errorMessages"');
   });
 
   it('returns the user array when the fallback succeeds', async () => {
@@ -438,6 +440,8 @@ describe('JiraClient.searchUsers', () => {
     expect(result.status).toBe(403);
     expect(result.message).toContain('assigneeAccountId');
     expect(result.message).toContain('no user-search permission');
+    expect(result.message).toContain('error.no-permission');
+    expect(result.message).not.toContain('{"errorMessages"');
   });
 
   it('keeps the generic error for a non-403 response and does not fall back', async () => {

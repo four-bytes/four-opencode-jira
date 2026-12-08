@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.13.1] — 2026-12-08
+
+### Fixed
+
+- `jira_create_issue` (#66): the priority `400` rewrite now runs only when
+  create-metadata validation was skipped. When validation succeeded, a
+  priority error keeps the generic `Error creating issue:` message so another
+  field's real error is not masked.
+- `jira_create_issue` (#66): a non-string `assigneeAccountId` in
+  `.opencode/jira.json` is ignored instead of crashing on `trim`; creation
+  proceeds without an assignee.
+- `jira_search_users` (#66): the `403` hint now includes only parsed
+  `errorMessages` from the Jira body instead of echoing the raw JSON wrapper.
+
+### Tests
+
+- Extra coverage for the gated priority rewrite, the unrelated-field `400`,
+  the non-string `assigneeAccountId`, and the parsed `403` detail.
+
 ## [0.13.0] — 2026-12-08
 
 ### Added
