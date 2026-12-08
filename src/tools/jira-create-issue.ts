@@ -8,7 +8,6 @@ import { logDebugEvent } from '../debug-logger';
 import { formatComment } from '../comment-formatter';
 import { boardIdFor, resolveSprint } from '../sprints';
 import { formatPriorityOptions, matchPriority, priorityOptions } from '../create-meta';
-import type { PriorityOption } from '../create-meta';
 import type { CreatedIssue } from '../types';
 
 /** Pull a sprint id out of the shapes Jira uses for `customfield_10020`. */
@@ -74,8 +73,12 @@ export const jiraCreateIssueTool = tool({
       }
 
       // An explicit assignee argument wins; otherwise fall back to the
-      // configured default account id (empty string falls through).
-      const assignee = assigneeArg || config.assigneeAccountId?.trim();
+      // configured default account id (empty string falls through). Guard the
+      // config value: a non-string entry must not crash the trim call.
+      const configuredAssignee = typeof config.assigneeAccountId === 'string'
+        ? config.assigneeAccountId.trim()
+        : undefined;
+      const assignee = assigneeArg || configuredAssignee;
 
       // Convert markdown description to ADF
       const formatted = description
@@ -123,7 +126,6 @@ export const jiraCreateIssueTool = tool({
       // and remember that validation was skipped.
       let resolvedPriority = priority;
       let matchedPriorityId: string | undefined;
-      let knownPriorityOptions: PriorityOption[] = [];
       let priorityValidationSkipped = false;
       if (priority) {
         try {
@@ -143,7 +145,6 @@ export const jiraCreateIssueTool = tool({
               if (options.length === 0) {
                 priorityValidationSkipped = true;
               } else {
-                knownPriorityOptions = options;
                 const match = matchPriority(options, priority);
                 if (!match) {
                   const allowed = formatPriorityOptions(options);
@@ -183,14 +184,18 @@ export const jiraCreateIssueTool = tool({
       const result = await client.createIssue(params);
 
       if ('error' in result && result.error) {
-        // A 400 that mentions the priority means Jira rejected the value we
-        // could not pre-validate. Rewrite it instead of leaking the raw body.
-        if (resolvedPriority && result.status === 400 && /priorit/i.test(result.message)) {
+        // Only rewrite a priority 400 when we could not validate the value
+        // beforehand. If validation ran and succeeded, Jira's message may
+        // describe a different field — keep the generic error so the real
+        // cause is not masked.
+        if (
+          priorityValidationSkipped === true &&
+          resolvedPriority &&
+          result.status === 400 &&
+          /priorit/i.test(result.message)
+        ) {
           const requested = priority ?? resolvedPriority;
-          const reason = !priorityValidationSkipped && knownPriorityOptions.length > 0
-            ? `Allowed values: ${formatPriorityOptions(knownPriorityOptions)}.`
-            : 'Create metadata was unavailable, so the value could not be validated.';
-          return `Error: Jira rejected the priority "${requested}". ${reason} Retry with a valid priority or omit the priority argument. The issue was not created.`;
+          return `Error: Jira rejected the priority "${requested}". Create metadata was unavailable, so the value could not be validated. Retry with a valid priority or omit the priority argument. The issue was not created.`;
         }
 
         return `Error creating issue: ${result.message}`;

@@ -34,7 +34,7 @@ import {
 
 export const SERVER_NAME = 'four-opencode-jira';
 /** Keep in sync with `package.json` (`scripts/build.ts` does not inject it). */
-export const SERVER_VERSION = '0.13.0';
+export const SERVER_VERSION = '0.13.1';
 
 export interface McpServerOptions {
   /** Absolute project root — becomes every tool's `ctx.directory`. */
