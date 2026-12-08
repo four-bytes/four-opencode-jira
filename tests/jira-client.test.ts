@@ -404,6 +404,42 @@ describe('JiraClient.searchUsers', () => {
     expect(result[0]!.accountId).toBe('acc-1');
   });
 
+  it('returns the primary users without falling back on a 200', async () => {
+    const calls = stubResponses(() => new Response(JSON.stringify([
+      { accountId: 'acc-1', displayName: 'Robby' },
+      { accountId: 'acc-2', displayName: 'Ben' },
+    ]), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+
+    const result = await client.searchUsers('robby');
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toContain('/rest/api/3/users/search?query=robby');
+    expect('error' in result).toBe(false);
+    if ('error' in result) return;
+    expect(result).toHaveLength(2);
+    expect(result.map((user) => user.accountId)).toEqual(['acc-1', 'acc-2']);
+  });
+
+  it('reports the permission error when the fallback returns an empty array after a 403', async () => {
+    const calls = stubResponses((url) => {
+      if (url.includes('/users/search')) {
+        return new Response('{"errorMessages":["permission"]}', { status: 403 });
+      }
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    const result = await client.searchUsers('robby');
+
+    expect(calls).toHaveLength(2);
+    // Must not look like "no users" — it is a missing scope.
+    expect(Array.isArray(result)).toBe(false);
+    expect('error' in result).toBe(true);
+    if (!('error' in result)) return;
+    expect(result.status).toBe(403);
+    expect(result.message).toContain('assigneeAccountId');
+    expect(result.message).toContain('no user-search permission');
+  });
+
   it('keeps the generic error for a non-403 response and does not fall back', async () => {
     const calls = stubResponses(() => new Response('{"errorMessages":["boom"]}', {
       status: 500,

@@ -8,6 +8,7 @@ import { logDebugEvent } from '../debug-logger';
 import { formatComment } from '../comment-formatter';
 import { boardIdFor, resolveSprint } from '../sprints';
 import { formatPriorityOptions, matchPriority, priorityOptions } from '../create-meta';
+import type { PriorityOption } from '../create-meta';
 import type { CreatedIssue } from '../types';
 
 /** Pull a sprint id out of the shapes Jira uses for `customfield_10020`. */
@@ -47,7 +48,7 @@ export const jiraCreateIssueTool = tool({
     const issueType = args.issueType as string | undefined;
     const priority = args.priority as string | undefined;
     const labelsRaw = args.labels as string | undefined;
-    const assignee = args.assignee as string | undefined;
+    const assigneeArg = (args.assignee as string | undefined)?.trim();
     const customFieldsRaw = args.customFields as string | undefined;
     let sprintRequest = args.sprint as string | undefined;
 
@@ -71,6 +72,10 @@ export const jiraCreateIssueTool = tool({
         if (!hasApiToken) missing.push(config.apiTokenEnv);
         return `Jira not configured. Missing: ${missing.length ? missing.join(', ') : 'unknown credentials'}.`;
       }
+
+      // An explicit assignee argument wins; otherwise fall back to the
+      // configured default account id (empty string falls through).
+      const assignee = assigneeArg || config.assigneeAccountId?.trim();
 
       // Convert markdown description to ADF
       const formatted = description
@@ -113,9 +118,13 @@ export const jiraCreateIssueTool = tool({
       const resolvedIssueType = issueType || config.defaultIssueType || 'Story';
 
       // Validate the requested priority against the create screen before
-      // creating anything. Best effort: if the metadata request fails or the
-      // issue type cannot be resolved, proceed with the user-supplied value.
+      // creating anything. Best effort: if any metadata request fails or the
+      // issue type cannot be resolved, proceed with the user-supplied value
+      // and remember that validation was skipped.
       let resolvedPriority = priority;
+      let matchedPriorityId: string | undefined;
+      let knownPriorityOptions: PriorityOption[] = [];
+      let priorityValidationSkipped = false;
       if (priority) {
         try {
           const types = await client.getCreateMetaIssueTypes(projectKey);
@@ -123,21 +132,30 @@ export const jiraCreateIssueTool = tool({
             ? undefined
             : types.issueTypes.find(t => t.name.toLowerCase() === resolvedIssueType.toLowerCase());
 
-          if (type) {
+          if (!type) {
+            priorityValidationSkipped = true;
+          } else {
             const meta = await client.getCreateMetaFields(projectKey, type.id);
-            if (!('error' in meta)) {
+            if ('error' in meta) {
+              priorityValidationSkipped = true;
+            } else {
               const options = priorityOptions(meta.fields);
-              if (options.length > 0) {
+              if (options.length === 0) {
+                priorityValidationSkipped = true;
+              } else {
+                knownPriorityOptions = options;
                 const match = matchPriority(options, priority);
                 if (!match) {
                   const allowed = formatPriorityOptions(options);
                   return `Error: Invalid priority "${priority}". Allowed values for ${projectKey}/${type.name}: ${allowed}. The issue was not created.`;
                 }
                 resolvedPriority = match.value;
+                if (match.id) matchedPriorityId = match.id;
               }
             }
           }
         } catch (err) {
+          priorityValidationSkipped = true;
           const msg = err instanceof Error ? err.message : String(err);
           logDebugEvent('jira_create_issue.priority_validation_error', { priority, error: msg });
         }
@@ -149,6 +167,7 @@ export const jiraCreateIssueTool = tool({
         description?: object;
         issueType: string;
         priority?: string;
+        priorityId?: string;
         labels?: string[];
         assignee?: string;
         customFields?: Record<string, unknown>;
@@ -156,6 +175,7 @@ export const jiraCreateIssueTool = tool({
 
       if (descAdf) params.description = descAdf;
       if (resolvedPriority) params.priority = resolvedPriority;
+      if (matchedPriorityId) params.priorityId = matchedPriorityId;
       if (labels && labels.length > 0) params.labels = labels;
       if (assignee) params.assignee = assignee;
       if (customFields) params.customFields = customFields;
@@ -163,6 +183,16 @@ export const jiraCreateIssueTool = tool({
       const result = await client.createIssue(params);
 
       if ('error' in result && result.error) {
+        // A 400 that mentions the priority means Jira rejected the value we
+        // could not pre-validate. Rewrite it instead of leaking the raw body.
+        if (resolvedPriority && result.status === 400 && /priorit/i.test(result.message)) {
+          const requested = priority ?? resolvedPriority;
+          const reason = !priorityValidationSkipped && knownPriorityOptions.length > 0
+            ? `Allowed values: ${formatPriorityOptions(knownPriorityOptions)}.`
+            : 'Create metadata was unavailable, so the value could not be validated.';
+          return `Error: Jira rejected the priority "${requested}". ${reason} Retry with a valid priority or omit the priority argument. The issue was not created.`;
+        }
+
         return `Error creating issue: ${result.message}`;
       }
 

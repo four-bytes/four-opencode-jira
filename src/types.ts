@@ -34,6 +34,8 @@ export interface JiraConfig {
   projectKey: string;
   /** Issue type used by jira_create_issue when no explicit issueType is given. */
   defaultIssueType: string;
+  /** Default Jira account id used by jira_create_issue when no assignee argument is given. */
+  assigneeAccountId?: string;
   baseUrlEnv: string;
   emailEnv: string;
   apiTokenEnv: string;

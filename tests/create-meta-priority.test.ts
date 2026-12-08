@@ -21,6 +21,7 @@ const savedEnv = {
 };
 
 let dir: string;
+let assigneeDir: string;
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -62,6 +63,13 @@ beforeAll(() => {
   mkdirSync(join(dir, '.opencode'), { recursive: true });
   writeFileSync(join(dir, '.opencode', 'jira.json'), JSON.stringify({ projectKey: 'SESSION' }));
 
+  assigneeDir = mkdtempSync(join(tmpdir(), 'four-jira-assignee-'));
+  mkdirSync(join(assigneeDir, '.opencode'), { recursive: true });
+  writeFileSync(
+    join(assigneeDir, '.opencode', 'jira.json'),
+    JSON.stringify({ projectKey: 'SESSION', assigneeAccountId: 'acc-123' }),
+  );
+
   process.env.JIRA_BASE_URL = 'https://jira.example.com';
   process.env.JIRA_EMAIL = 'user@example.com';
   process.env.JIRA_API_TOKEN = 'secret';
@@ -73,6 +81,7 @@ afterEach(() => {
 
 afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
+  rmSync(assigneeDir, { recursive: true, force: true });
   for (const [key, value] of Object.entries(savedEnv)) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
@@ -130,7 +139,7 @@ describe('jira_create_issue priority validation', () => {
     expect(calls.some((call) => call.init.method === 'POST' && call.url.endsWith('/rest/api/3/issue'))).toBe(false);
   });
 
-  it('sends the canonical priority name for a case-insensitive match', async () => {
+  it('sends the priority id when the metadata exposes one', async () => {
     const calls = installFetch((url, init) => {
       if (init.method === 'GET' && url.includes(FIELDS_MATCH)) {
         return fieldsResponse([{ id: '2', name: 'Medium' }]);
@@ -152,7 +161,141 @@ describe('jira_create_issue priority validation', () => {
     const create = calls.find((call) => call.init.method === 'POST' && call.url.endsWith('/rest/api/3/issue'));
     expect(create).toBeDefined();
     const payload = JSON.parse(String(create!.init.body));
-    expect(payload.fields.priority).toEqual({ name: 'Medium' });
+    expect(payload.fields.priority).toEqual({ id: '2' });
+  });
+
+  it('sends the canonical name when the metadata has no priority id', async () => {
+    const calls = installFetch((url, init) => {
+      if (init.method === 'GET' && url.includes(FIELDS_MATCH)) {
+        return json({
+          fields: [{ required: false, fieldId: 'priority', name: 'Priority', allowedValues: [{ value: 'Medium' }] }],
+          total: 1,
+        });
+      }
+      if (init.method === 'GET' && url.includes(TYPES_MATCH)) return typesResponse();
+      if (init.method === 'POST' && url.endsWith('/rest/api/3/issue')) {
+        return json({ id: '12', key: 'SESSION-12', self: 'x' }, 201);
+      }
+      return undefined;
+    });
+
+    const out = await jiraCreateIssueTool.execute(
+      { projectKey: 'SESSION', summary: 'Test', priority: 'medium' },
+      ctxFor(dir),
+    ) as string;
+
+    expect(out).toContain('Issue created: SESSION-12');
+
+    const create = calls.find((call) => call.init.method === 'POST' && call.url.endsWith('/rest/api/3/issue'));
+    expect(create).toBeDefined();
+    expect(JSON.parse(String(create!.init.body)).fields.priority).toEqual({ name: 'Medium' });
+  });
+
+  it('proceeds with the supplied value when the metadata request fails', async () => {
+    const calls = installFetch((url, init) => {
+      if (init.method === 'GET' && url.includes(TYPES_MATCH)) {
+        return json({ errorMessages: ['boom'] }, 500);
+      }
+      if (init.method === 'POST' && url.endsWith('/rest/api/3/issue')) {
+        return json({ id: '20', key: 'SESSION-20', self: 'x' }, 201);
+      }
+      return undefined;
+    });
+
+    const out = await jiraCreateIssueTool.execute(
+      { projectKey: 'SESSION', summary: 'Test', priority: 'Weird' },
+      ctxFor(dir),
+    ) as string;
+
+    expect(out).toContain('Issue created: SESSION-20');
+    const create = calls.find((call) => call.init.method === 'POST' && call.url.endsWith('/rest/api/3/issue'));
+    expect(create).toBeDefined();
+    expect(JSON.parse(String(create!.init.body)).fields.priority).toEqual({ name: 'Weird' });
+  });
+
+  it('proceeds with the supplied value when allowedValues is empty', async () => {
+    const calls = installFetch((url, init) => {
+      if (init.method === 'GET' && url.includes(FIELDS_MATCH)) {
+        return json({
+          fields: [{ required: false, fieldId: 'priority', name: 'Priority', allowedValues: [] }],
+          total: 1,
+        });
+      }
+      if (init.method === 'GET' && url.includes(TYPES_MATCH)) return typesResponse();
+      if (init.method === 'POST' && url.endsWith('/rest/api/3/issue')) {
+        return json({ id: '21', key: 'SESSION-21', self: 'x' }, 201);
+      }
+      return undefined;
+    });
+
+    const out = await jiraCreateIssueTool.execute(
+      { projectKey: 'SESSION', summary: 'Test', priority: 'Custom' },
+      ctxFor(dir),
+    ) as string;
+
+    expect(out).toContain('Issue created: SESSION-21');
+    const create = calls.find((call) => call.init.method === 'POST' && call.url.endsWith('/rest/api/3/issue'));
+    expect(create).toBeDefined();
+    expect(JSON.parse(String(create!.init.body)).fields.priority).toEqual({ name: 'Custom' });
+  });
+
+  it('rewrites a priority 400 when the metadata was unavailable', async () => {
+    installFetch((url, init) => {
+      if (init.method === 'GET' && url.includes(TYPES_MATCH)) {
+        return json({ errorMessages: ['boom'] }, 500);
+      }
+      if (init.method === 'POST' && url.endsWith('/rest/api/3/issue')) {
+        return json({ errorMessages: ['Die ausgewählte Priorität ist ungültig.'] }, 400);
+      }
+      return undefined;
+    });
+
+    const out = await jiraCreateIssueTool.execute(
+      { projectKey: 'SESSION', summary: 'Test', priority: 'Weird' },
+      ctxFor(dir),
+    ) as string;
+
+    expect(out).toContain('Jira rejected the priority');
+    expect(out).toContain('could not be validated');
+    expect(out).not.toContain('Jira API error 400');
+  });
+
+  it('uses assigneeAccountId when no assignee argument is given', async () => {
+    const calls = installFetch((url, init) => {
+      if (init.method === 'POST' && url.endsWith('/rest/api/3/issue')) {
+        return json({ id: '30', key: 'SESSION-30', self: 'x' }, 201);
+      }
+      return undefined;
+    });
+
+    const out = await jiraCreateIssueTool.execute(
+      { projectKey: 'SESSION', summary: 'Assigned by config' },
+      ctxFor(assigneeDir),
+    ) as string;
+
+    expect(out).toContain('Issue created: SESSION-30');
+    const create = calls.find((call) => call.init.method === 'POST' && call.url.endsWith('/rest/api/3/issue'));
+    expect(create).toBeDefined();
+    expect(JSON.parse(String(create!.init.body)).fields.assignee).toEqual({ id: 'acc-123' });
+  });
+
+  it('lets an explicit assignee argument override assigneeAccountId', async () => {
+    const calls = installFetch((url, init) => {
+      if (init.method === 'POST' && url.endsWith('/rest/api/3/issue')) {
+        return json({ id: '31', key: 'SESSION-31', self: 'x' }, 201);
+      }
+      return undefined;
+    });
+
+    const out = await jiraCreateIssueTool.execute(
+      { projectKey: 'SESSION', summary: 'Assigned explicitly', assignee: 'acc-999' },
+      ctxFor(assigneeDir),
+    ) as string;
+
+    expect(out).toContain('Issue created: SESSION-31');
+    const create = calls.find((call) => call.init.method === 'POST' && call.url.endsWith('/rest/api/3/issue'));
+    expect(create).toBeDefined();
+    expect(JSON.parse(String(create!.init.body)).fields.assignee).toEqual({ id: 'acc-999' });
   });
 
   it('does not call createmeta and sends no priority when omitted', async () => {
