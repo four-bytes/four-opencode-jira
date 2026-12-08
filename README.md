@@ -46,6 +46,7 @@ Create `.opencode/jira.json` in your project:
 |-------|------|---------|-------------|
 | `projectKey` | string | `"SESSION"` | Jira project key |
 | `defaultIssueType` | string | `"Story"` | Issue type used by `jira_create_issue` when none is given |
+| `assigneeAccountId` | string | — | Default Jira account id used by `jira_create_issue` when no assignee is passed (user search may be forbidden for the token) |
 | `baseUrl` | string | env `JIRA_BASE_URL` | Jira Cloud URL (inline or env) |
 | `email` | string | env `JIRA_EMAIL` | Account email (inline or env) |
 | `apiToken` | string | env `JIRA_API_TOKEN` | API token from id.atlassian.com (inline or env) |
@@ -64,7 +65,7 @@ Credentials priority: JSON file > environment variables.
 |------|-------------|
 | `jira_get_issue` | Read issue fields (status, summary, assignee, labels) |
 | `jira_search_issues` | Search issues with JQL (text, status, assignee filters), cursor-paged |
-| `jira_search_users` | Find users by name/email — returns account IDs for assignment; on a 403 it explains the missing scope and points to account-id assignment |
+| `jira_search_users` | Find users by name/email — returns account IDs for assignment; on a 403 it explains the missing scope and points to account-id assignment (an empty fallback after a 403 is reported as missing scope, not as "no users") |
 | `jira_assign_issue` | Assign/unassign issue to user |
 | `jira_add_comment` | Add ADF-formatted comment (supports Markdown → ADF conversion) |
 | `jira_edit_description` | Edit an issue's description (Markdown → ADF; empty clears it) |
@@ -73,7 +74,7 @@ Credentials priority: JSON file > environment variables.
 | `jira_extract_issue_key` | Detect issue key from branch name, CWD, or text |
 | `jira_sync_progress` | Post progress comment + optional status transition |
 | `jira_validate_config` | Validate config file, credentials, API connectivity |
-| `jira_create_issue` | Create a new issue (summary, markdown description, type, priority, labels, assignee, custom fields); priority is validated against the create metadata (omitted when absent); optionally moves it into a sprint via the Agile API |
+| `jira_create_issue` | Create a new issue (summary, markdown description, type, priority, labels, assignee, custom fields); assignee defaults to `assigneeAccountId`; priority is validated against the create metadata (sent by id when known, name otherwise); optionally moves it into a sprint via the Agile API |
 | `jira_get_create_meta` | List required fields + allowed values (including priority values) for issue creation in a project/issue type |
 | `jira_sprint_list` | List active/future (optionally closed) sprints for an Agile board (read-only) |
 | `jira_sprint_assign` | Move issues into an active/future sprint via the Agile API, with per-issue verification; refuses closed sprints |

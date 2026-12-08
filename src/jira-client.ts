@@ -43,6 +43,16 @@ function toSprint(raw: AgileSprint): Sprint {
   return sprint;
 }
 
+/** The single actionable 403 message for a token without user-search scope. */
+function userSearchForbidden(body: string): JiraError {
+  const detail = body ? ` (${body.substring(0, 200)})` : '';
+  return {
+    error: true,
+    status: 403,
+    message: `Jira denied user search (403 error.no-permission). The API token has no user-search permission. Assign by account id instead: pass the Jira account id to jira_assign_issue, or set "assigneeAccountId" in .opencode/jira.json.${detail}`,
+  };
+}
+
 export class JiraClient {
   private baseUrl: string;
   private authHeader: string;
@@ -354,9 +364,12 @@ export class JiraClient {
 
     try {
       let endpoint = 'users/search';
-      let response = await fetch(primaryUrl, { method: 'GET', headers });
+      const primary = await fetch(primaryUrl, { method: 'GET', headers });
+      const primaryForbidden = primary.status === 403;
 
-      if (response.status === 403) {
+      // The primary endpoint answers with users directly — no fallback needed.
+      let response = primary;
+      if (primaryForbidden) {
         logDebugEvent('jira_client.searchUsers.forbidden', { query, endpoint, status: 403 });
         endpoint = 'user/search';
         response = await fetch(fallbackUrl, { method: 'GET', headers });
@@ -367,12 +380,7 @@ export class JiraClient {
 
         if (response.status === 403) {
           logDebugEvent('jira_client.searchUsers.forbidden', { query, endpoint, status: 403, body: body.substring(0, 500) });
-          const detail = body ? ` (${body.substring(0, 200)})` : '';
-          return {
-            error: true,
-            status: 403,
-            message: `Jira denied user search (403 error.no-permission). The API token has no user-search permission. Assign by account id instead: pass the Jira account id to jira_assign_issue, or set "assigneeAccountId" in .opencode/jira.json.${detail}`,
-          };
+          return userSearchForbidden(body);
         }
 
         logDebugEvent('jira_client.searchUsers.error', { query, endpoint, status: response.status, body: body.substring(0, 500) });
@@ -384,6 +392,15 @@ export class JiraClient {
       }
 
       const data = await response.json() as Array<{ accountId: string; displayName: string; emailAddress?: string }>;
+
+      // A 200-with-empty array after the primary was forbidden means the
+      // fallback hid the permission problem. Report the scope error rather
+      // than pretending there are no matching users.
+      if (primaryForbidden && data.length === 0) {
+        logDebugEvent('jira_client.searchUsers.empty_fallback', { query, endpoint });
+        return userSearchForbidden('');
+      }
+
       logDebugEvent('jira_client.searchUsers.success', { query, endpoint, count: data.length });
       return data;
     } catch (err) {
@@ -704,6 +721,8 @@ export class JiraClient {
     description?: object;
     issueType?: string;
     priority?: string;
+    /** Sent as `{ id }` when the create metadata exposed the priority id. */
+    priorityId?: string;
     labels?: string[];
     assignee?: string;
     customFields?: Record<string, unknown>;
@@ -720,7 +739,9 @@ export class JiraClient {
     if (params.description) {
       fields.description = params.description;
     }
-    if (params.priority) {
+    if (params.priorityId) {
+      fields.priority = { id: params.priorityId };
+    } else if (params.priority) {
       fields.priority = { name: params.priority };
     }
     if (params.labels && params.labels.length > 0) {

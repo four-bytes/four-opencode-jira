@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.13.0] — 2026-12-08
+
+### Added
+
+- `assigneeAccountId` config default (#64): `jira_create_issue` uses the
+  configured Jira account id when no `assignee` argument is passed. An explicit
+  `assignee` still wins; the user search may be forbidden for the token.
+
+### Fixed
+
+- `jira_search_users` (#64): when `/users/search` returns 403 and the
+  `/user/search` fallback answers `200 []`, the empty array is now reported as
+  the missing user-search scope (pointing to `assigneeAccountId`) instead of
+  looking like "no users". A primary `200` never triggers the fallback.
+- `jira_create_issue` (#64): a Jira `400` that mentions the priority is
+  rewritten into an actionable message (allowed values, or "could not be
+  validated" when create metadata was unavailable) instead of leaking the raw
+  `Jira API error 400` body. The issue is not created.
+
+### Changed
+
+- `jira_create_issue` sends `priority: { id }` when the create metadata exposes
+  the priority id, and `{ name }` otherwise (#64).
+- Version and server version bumped to `0.13.0`.
+
 ## [0.12.0] — 2026-12-08
 
 ### Added
