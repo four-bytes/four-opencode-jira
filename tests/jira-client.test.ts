@@ -1030,6 +1030,152 @@ describe('JiraClient HTTP layer — metadata cache', () => {
 
     expect(calls).toBe(1);
   });
+
+  it('partitions the cache by account: different email, same baseUrl/project refetches', async () => {
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      return jsonResponse({ issueTypes: [{ id: '1', name: 'Task' }], total: 1 });
+    }) as unknown as typeof fetch;
+
+    const first = new JiraClient('https://jira.example.com', 'u@e.com', 't');
+    const second = new JiraClient('https://jira.example.com', 'other@e.com', 't');
+
+    await first.getCreateMetaIssueTypes('SESSION');
+    await second.getCreateMetaIssueTypes('SESSION');
+
+    expect(calls).toBe(2);
+  });
+
+  it('partitions the cache by baseUrl: different host, same email/project refetches', async () => {
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      return jsonResponse({ issueTypes: [{ id: '1', name: 'Task' }], total: 1 });
+    }) as unknown as typeof fetch;
+
+    const first = new JiraClient('https://jira.example.com', 'u@e.com', 't');
+    const second = new JiraClient('https://other.example.com', 'u@e.com', 't');
+
+    await first.getCreateMetaIssueTypes('SESSION');
+    await second.getCreateMetaIssueTypes('SESSION');
+
+    expect(calls).toBe(2);
+  });
+
+  it('does not cache a failed issue-type response', async () => {
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      if (calls === 1) {
+        return jsonResponse({ errorMessages: ['boom'] }, 500);
+      }
+      return jsonResponse({ issueTypes: [{ id: '1', name: 'Task' }], total: 1 });
+    }) as unknown as typeof fetch;
+
+    const client = new JiraClient('https://jira.example.com', 'u@e.com', 't');
+
+    const first = await client.getCreateMetaIssueTypes('SESSION');
+    expect('error' in first).toBe(true);
+
+    const second = await client.getCreateMetaIssueTypes('SESSION');
+    expect('error' in second).toBe(false);
+    if ('error' in second) return;
+    expect(second.issueTypes).toHaveLength(1);
+
+    expect(calls).toBe(2);
+  });
+
+  it('metadataTtlSeconds -1 disables the cache (clamped to 0)', async () => {
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      return jsonResponse({ issueTypes: [{ id: '1', name: 'Task' }], total: 1 });
+    }) as unknown as typeof fetch;
+
+    const client = new JiraClient('https://jira.example.com', 'u@e.com', 't', { metadataTtlSeconds: -1 });
+    await client.getCreateMetaIssueTypes('SESSION');
+    await client.getCreateMetaIssueTypes('SESSION');
+
+    expect(calls).toBe(2);
+  });
+
+  it('metadataTtlSeconds NaN falls back to the 300 s default', async () => {
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      return jsonResponse({ issueTypes: [{ id: '1', name: 'Task' }], total: 1 });
+    }) as unknown as typeof fetch;
+
+    const client = new JiraClient('https://jira.example.com', 'u@e.com', 't', { metadataTtlSeconds: NaN });
+    await client.getCreateMetaIssueTypes('SESSION');
+    await client.getCreateMetaIssueTypes('SESSION');
+
+    expect(calls).toBe(1);
+  });
+});
+
+// ────────────────────────────────────────────────────────────────
+// Shared HTTP layer — retry edge cases (#69)
+// ────────────────────────────────────────────────────────────────
+
+describe('JiraClient HTTP layer — retry edge cases', () => {
+  const realFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = realFetch; });
+
+  it('releases a retryable body via body.cancel before retrying', async () => {
+    let cancelled = false;
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      if (calls === 1) {
+        return {
+          status: 503,
+          body: {
+            cancel: async () => {
+              cancelled = true;
+            },
+          },
+        } as unknown as Response;
+      }
+      return jsonResponse(ISSUE_BODY);
+    }) as unknown as typeof fetch;
+
+    const client = new JiraClient('https://jira.example.com', 'u@e.com', 't', { retryBaseDelayMs: 1 });
+    const result = await client.getIssue('TEST-1');
+
+    expect(cancelled).toBe(true);
+    expect(calls).toBe(2);
+    expect('error' in result).toBe(false);
+  });
+
+  it('clamps a NaN readRetries to the default 2 retries (3 attempts)', async () => {
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      throw new Error('network down');
+    }) as unknown as typeof fetch;
+
+    const client = new JiraClient('https://jira.example.com', 'u@e.com', 't', { readRetries: NaN, retryBaseDelayMs: 1 });
+    const result = await client.getIssue('TEST-1');
+
+    expect(calls).toBe(3);
+    expect('error' in result).toBe(true);
+  });
+
+  it('caps readRetries 99 at 5 retries (6 attempts)', async () => {
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      throw new Error('network down');
+    }) as unknown as typeof fetch;
+
+    const client = new JiraClient('https://jira.example.com', 'u@e.com', 't', { readRetries: 99, retryBaseDelayMs: 1 });
+    const result = await client.getIssue('TEST-1');
+
+    expect(calls).toBe(6);
+    expect('error' in result).toBe(true);
+  });
 });
 
 describe('JiraClient HTTP layer — redaction', () => {

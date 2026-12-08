@@ -23,6 +23,18 @@ describe('redactSecrets', () => {
     expect(out).not.toContain('%20');
   });
 
+  it('consumes a colon inside a Bearer token', () => {
+    const out = redactSecrets('Bearer abc:def');
+    expect(out).toBe('Bearer [REDACTED]');
+    expect(out).not.toContain(':def');
+  });
+
+  it('consumes a hash inside a Bearer token', () => {
+    const out = redactSecrets('Bearer abc#def');
+    expect(out).toBe('Bearer [REDACTED]');
+    expect(out).not.toContain('#def');
+  });
+
   it('masks URL credentials', () => {
     const https = redactSecrets('https://user:pass@jira.example.com/rest/api/3');
     expect(https).toBe('https://[REDACTED]@jira.example.com/rest/api/3');
@@ -69,6 +81,30 @@ describe('redactSecrets', () => {
   it('masks an access_token query parameter', () => {
     const out = redactSecrets('https://x/cb?access_token=xyz789');
     expect(out).toBe('https://x/cb?access_token=[REDACTED]');
+  });
+
+  it('masks a refresh_token value as a whole key (no partial token match)', () => {
+    const out = redactSecrets('{"refresh_token":"refresh-abc"}');
+    expect(out).toBe('{"refresh_token":"[REDACTED]"}');
+    expect(out).not.toContain('refresh-abc');
+  });
+
+  it('masks an accessKey value', () => {
+    const out = redactSecrets('{"accessKey":"AKIA-1234"}');
+    expect(out).toBe('{"accessKey":"[REDACTED]"}');
+    expect(out).not.toContain('AKIA-1234');
+  });
+
+  it('masks an x-api-key value', () => {
+    const out = redactSecrets('{"x-api-key":"xyz-key"}');
+    expect(out).toBe('{"x-api-key":"[REDACTED]"}');
+    expect(out).not.toContain('xyz-key');
+  });
+
+  it('masks a client_secret value', () => {
+    const out = redactSecrets('{"client_secret":"client-abc"}');
+    expect(out).toBe('{"client_secret":"[REDACTED]"}');
+    expect(out).not.toContain('client-abc');
   });
 
   it('masks an authorization JSON value that carries a Basic scheme', () => {

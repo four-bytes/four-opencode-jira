@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.14.1] — 2026-12-08
+
+### Fixed
+
+- `redactSecrets` (#69): the `Basic`/`Bearer` charset now consumes `:` and `#`
+  so no token tail survives; the key allowlist covers compound keys
+  (`refresh_token`, `accessKey`, `access_key`, `x-api-key`) without a partial
+  `token` match.
+- Metadata cache (#69): the cache key is partitioned by account (email) as well
+  as base URL, so clients with different emails no longer share create-metadata
+  entries.
+
+### Tests
+
+- Added redaction tests for `:`, `#` and the compound keys, and HTTP/cache
+  edge-case coverage: uncached errors, `body.cancel` on retry, `readRetries`
+  clamping/NaN and metadata TTL clamping/NaN, plus cross-account and
+  cross-baseUrl isolation (#69).
+
 ## [0.14.0] — 2026-12-08
 
 ### Added
