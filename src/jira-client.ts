@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 Four Bytes
 
-import type { JiraConfig, JiraIssue, CommentResult, Transition, JiraError, CreatedIssue, SearchResult, CreateMetaIssueType, CreateMetaField, CreateMetaIssueTypesResult, CreateMetaFieldsResult } from './types';
+import type { JiraConfig, JiraIssue, CommentResult, Transition, JiraError, CreatedIssue, SearchResult, CreateMetaIssueType, CreateMetaField, CreateMetaIssueTypesResult, CreateMetaFieldsResult, Sprint, SprintListResult, SprintAssignResult } from './types';
 import { getCredential } from './config';
 import { logDebugEvent } from './debug-logger';
 
@@ -17,6 +17,31 @@ const MAX_SEARCH_RESULTS = 5000;
  * `/rest/api/3/search/jql` returns issue ids only unless fields are named.
  */
 const DEFAULT_SEARCH_FIELDS = ['summary', 'status', 'assignee'];
+
+/** Raw sprint payload as returned by the Agile API (`id` may arrive as a string). */
+interface AgileSprint {
+  id?: number | string;
+  name?: string;
+  state?: string;
+  startDate?: string;
+  endDate?: string;
+  originBoardId?: number;
+  goal?: string;
+}
+
+/** Normalise an Agile sprint payload to the tool-facing `Sprint` shape. */
+function toSprint(raw: AgileSprint): Sprint {
+  const sprint: Sprint = {
+    id: Number(raw.id),
+    name: raw.name ?? '',
+    state: raw.state ?? '',
+  };
+  if (raw.startDate !== undefined) sprint.startDate = raw.startDate;
+  if (raw.endDate !== undefined) sprint.endDate = raw.endDate;
+  if (raw.originBoardId !== undefined) sprint.originBoardId = raw.originBoardId;
+  if (raw.goal !== undefined) sprint.goal = raw.goal;
+  return sprint;
+}
 
 export class JiraClient {
   private baseUrl: string;
@@ -489,6 +514,164 @@ export class JiraClient {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       logDebugEvent('jira_client.getCreateMetaFields.exception', { projectKey, issueTypeId, error: msg });
+      return { error: true, status: 0, message: `Network error: ${msg}` };
+    }
+  }
+
+  /**
+   * List sprints for an Agile board (paginated).
+   * GET /rest/agile/1.0/board/{boardId}/sprint
+   */
+  async listSprints(boardId: number, states: string[] = ['active', 'future']): Promise<SprintListResult | JiraError> {
+    const all: Sprint[] = [];
+    const maxResults = 50;
+    // Encode each state, but keep the separating commas literal — the Agile
+    // endpoint documents `state=active,future` and accepts the raw comma.
+    const stateParam = states.map((state) => encodeURIComponent(state)).join(',');
+    let startAt = 0;
+
+    try {
+      // Cap the paging loop: a server that never reports isLast must not spin.
+      for (let page = 0; page < 20; page += 1) {
+        const url = `${this.baseUrl}/rest/agile/1.0/board/${boardId}/sprint?state=${stateParam}&startAt=${startAt}&maxResults=${maxResults}`;
+        const response = await fetch(url, {
+          method: 'GET',
+          headers: { 'Authorization': this.authHeader, 'Accept': 'application/json' },
+        });
+
+        if (!response.ok) {
+          const body = await response.text();
+          logDebugEvent('jira_client.listSprints.error', { boardId, status: response.status, body: body.substring(0, 500) });
+          return { error: true, status: response.status, message: `Jira API error ${response.status}: ${body.substring(0, 200)}` };
+        }
+
+        const data = await response.json() as { values?: AgileSprint[]; isLast?: boolean };
+        const values = data.values ?? [];
+        all.push(...values.map(toSprint));
+
+        // `isLast` is not always present — a non-empty page without it means more pages.
+        const hasMore = data.isLast === false || (data.isLast === undefined && values.length > 0);
+        if (!hasMore || values.length === 0) break;
+        startAt += values.length;
+      }
+
+      logDebugEvent('jira_client.listSprints.success', { boardId, count: all.length });
+      return { sprints: all };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logDebugEvent('jira_client.listSprints.exception', { boardId, error: msg });
+      return { error: true, status: 0, message: `Network error: ${msg}` };
+    }
+  }
+
+  /**
+   * Fetch a single sprint.
+   * GET /rest/agile/1.0/sprint/{sprintId}
+   */
+  async getSprint(sprintId: number): Promise<Sprint | JiraError> {
+    const url = `${this.baseUrl}/rest/agile/1.0/sprint/${sprintId}`;
+
+    try {
+      const response = await fetch(url, {
+        method: 'GET',
+        headers: { 'Authorization': this.authHeader, 'Accept': 'application/json' },
+      });
+
+      if (!response.ok) {
+        const body = await response.text();
+        logDebugEvent('jira_client.getSprint.error', { sprintId, status: response.status, body: body.substring(0, 500) });
+        return { error: true, status: response.status, message: `Jira API error ${response.status}: ${body.substring(0, 200)}` };
+      }
+
+      const data = await response.json() as AgileSprint;
+      logDebugEvent('jira_client.getSprint.success', { sprintId, name: data.name });
+      return toSprint(data);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logDebugEvent('jira_client.getSprint.exception', { sprintId, error: msg });
+      return { error: true, status: 0, message: `Network error: ${msg}` };
+    }
+  }
+
+  /**
+   * Move issues into a sprint through the Agile API and verify each one.
+   * POST /rest/agile/1.0/sprint/{sprintId}/issue
+   */
+  async assignIssuesToSprint(sprintId: number, issueKeys: string[]): Promise<SprintAssignResult | JiraError> {
+    if (issueKeys.length === 0) {
+      return { error: true, status: 0, message: 'No issue keys given.' };
+    }
+
+    // A closed sprint rejects moves; check first so we do not POST needlessly.
+    const sprint = await this.getSprint(sprintId);
+    if ('error' in sprint) return sprint;
+    if (sprint.state === 'closed') {
+      return {
+        error: true,
+        status: 400,
+        message: `Sprint ${sprintId} ("${sprint.name}") is closed — issues cannot be moved into a closed sprint.`,
+      };
+    }
+
+    const url = `${this.baseUrl}/rest/agile/1.0/sprint/${sprintId}/issue`;
+
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Authorization': this.authHeader,
+          'Accept': 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ issues: issueKeys }),
+      });
+
+      if (!response.ok) {
+        const body = await response.text();
+        logDebugEvent('jira_client.assignIssuesToSprint.error', { sprintId, status: response.status, body: body.substring(0, 500) });
+        return { error: true, status: response.status, message: `Jira API error ${response.status}: ${body.substring(0, 200)}` };
+      }
+
+      // Verify per issue by querying the sprint's contents. A verification
+      // failure does not invalidate the (successful) assignment request.
+      let present: string[] = [];
+      let missing: string[] = [];
+      let verificationError: string | undefined;
+      try {
+        const jql = `key in (${issueKeys.join(', ')})`;
+        const maxResults = Math.min(Math.max(issueKeys.length, 1), 5000);
+        const verifyUrl = `${this.baseUrl}/rest/agile/1.0/sprint/${sprintId}/issue?jql=${encodeURIComponent(jql)}&fields=summary&maxResults=${maxResults}`;
+        const verify = await fetch(verifyUrl, {
+          method: 'GET',
+          headers: { 'Authorization': this.authHeader, 'Accept': 'application/json' },
+        });
+
+        if (!verify.ok) {
+          const body = await verify.text();
+          verificationError = `Jira API error ${verify.status}: ${body.substring(0, 200)}`;
+        } else {
+          const data = await verify.json() as { issues?: Array<{ key: string }> };
+          const returned = new Set((data.issues ?? []).map((issue) => issue.key));
+          present = issueKeys.filter((key) => returned.has(key));
+          missing = issueKeys.filter((key) => !returned.has(key));
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        verificationError = `Network error: ${msg}`;
+      }
+
+      logDebugEvent('jira_client.assignIssuesToSprint.success', {
+        sprintId,
+        accepted: issueKeys.length,
+        present: present.length,
+        missing: missing.length,
+        verificationError: Boolean(verificationError),
+      });
+
+      return { sprintId, sprintName: sprint.name, accepted: issueKeys, present, missing, verificationError };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logDebugEvent('jira_client.assignIssuesToSprint.exception', { sprintId, error: msg });
       return { error: true, status: 0, message: `Network error: ${msg}` };
     }
   }

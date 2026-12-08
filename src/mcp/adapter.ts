@@ -65,7 +65,7 @@ export interface McpCallToolResult {
  *
  * The text extraction is `toolResultToContent` (`src/tool-registry.ts:62`) —
  * the same function the V2 plugin uses — so MCP and opencode cannot drift.
- * All 13 tools return a plain string today, so nothing beyond the text is lost;
+ * All 15 tools return a plain string today, so nothing beyond the text is lost;
  * `metadata`/`attachments` have no MCP channel on a call result.
  */
 export function toCallToolResult(result: unknown): McpCallToolResult {
@@ -73,7 +73,7 @@ export function toCallToolResult(result: unknown): McpCallToolResult {
 }
 
 /**
- * Builds the `ctx` the 13 tools expect. There is no `ctx.directory` over MCP,
+ * Builds the `ctx` the 15 tools expect. There is no `ctx.directory` over MCP,
  * so the server's `--root` is the only source — `v1ToolContext`
  * (`src/tool-registry.ts:81`) is reused as-is with a synthetic V2 context.
  */
@@ -102,6 +102,7 @@ const MUTATING_TOOLS = [
   'jira_assign_issue', // PUT /issue/{key}/assignee
   'jira_create_issue', // POST /issue
   'jira_edit_description', // PUT /issue/{key} (description field)
+  'jira_sprint_assign', // POST /sprint/{id}/issue
   'jira_sync_progress', // PUT /issue/{key} (progress field)
   'jira_transition_issue', // POST /issue/{key}/transitions
 ] as const;
@@ -119,6 +120,7 @@ const READ_ONLY_TOOLS = [
   'jira_search_issues',
   'jira_search_users',
   'jira_extract_issue_key',
+  'jira_sprint_list',
   'jira_validate_config',
 ] as const;
 

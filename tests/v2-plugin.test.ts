@@ -112,7 +112,7 @@ describe('default export', () => {
 });
 
 describe('V2 setup', () => {
-  it('registers the same 13 names as JIRA_TOOLS and the V1 server', async () => {
+  it('registers the same 15 names as JIRA_TOOLS and the V1 server', async () => {
     const { ctx, registered } = createFakeContext(workDir);
     const cleanup = await setupPlugin(ctx);
 
@@ -136,11 +136,11 @@ describe('V2 setup', () => {
     if (typeof cleanup === 'function') await cleanup();
   });
 
-  it('publishes object schemas with properties and no $schema for all 13 tools', async () => {
+  it('publishes object schemas with properties and no $schema for all 15 tools', async () => {
     const { ctx, registered } = createFakeContext(workDir);
     const cleanup = await setupPlugin(ctx);
 
-    expect(registered).toHaveLength(13);
+    expect(registered).toHaveLength(15);
     for (const tool of registered) {
       const schema = tool.input as {
         type?: string;
@@ -202,7 +202,7 @@ describe('V2 setup', () => {
     }) as unknown as typeof fetch;
 
     // (a) Coercion: `toV2Registration` is the adapter the plugin uses, and it
-    // re-parses through the definition's zod object. None of the 13 Jira
+    // re-parses through the definition's zod object. None of the 15 Jira
     // schemas coerce (they use strict `string()`/`number()`), so probe the
     // adapter with a schema that does and assert the parsed value arrives.
     const probe = toV2Registration(

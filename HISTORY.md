@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.11.0] — 2026-12-08
+
+### Added
+
+- `jira_sprint_list` (#60) lists a board's active/future (optionally closed)
+  sprints through the Jira Agile API (`/rest/agile/1.0/board/{boardId}/sprint`),
+  paginated and mapped to `{ id, name, state, startDate, endDate, originBoardId, goal }`.
+- `jira_sprint_assign` (#60) moves one or more issues into a sprint via
+  `POST /rest/agile/1.0/sprint/{id}/issue`. It fetches the sprint first and
+  refuses a closed sprint without issuing the POST, then verifies every issue
+  against `GET /sprint/{id}/issue` and reports present/missing per key.
+- `jira_create_issue` accepts a `sprint` argument (id or name) and can also
+  derive the sprint from `customfield_10020` in `customFields`.
+
+### Changed
+
+- Sprint configuration: `sprint.boardId` is the new default board. Legacy
+  `workflow.currentSprint.boardId` is still read; `workflow.currentSprint.id`
+  is obsolete.
+- `jira_create_issue` no longer sends `customfield_10020` to `POST /issue`
+  (Story screens reject it with a 400); it strips the field and assigns the
+  sprint through the Agile endpoint after creation.
+- MCP exposure grows to 15 tools: 8 read-only by default, 7 mutating behind
+  `--allow-write`.
+
+### Notes
+
+- A failed verification request does not hide a successful assignment: the
+  result keeps the accepted keys and reports `verificationError` separately.
+- Version and server version bumped to `0.11.0`.
+
 ## [0.9.0] — 2026-12-02
 
 ### Added

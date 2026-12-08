@@ -16,6 +16,8 @@ import { jiraSearchUsersTool } from './tools/jira-search-users';
 import { jiraSearchIssuesTool } from './tools/jira-search-issues';
 import { jiraCreateIssueTool } from './tools/jira-create-issue';
 import { jiraGetCreateMetaTool } from './tools/jira-get-create-meta';
+import { jiraSprintListTool } from './tools/jira-sprint-list';
+import { jiraSprintAssignTool } from './tools/jira-sprint-assign';
 
 /**
  * Single source of truth for tool names and implementations. Both the V1
@@ -36,6 +38,8 @@ export const JIRA_TOOLS: Record<string, ToolDefinition> = {
   jira_search_issues: jiraSearchIssuesTool,
   jira_create_issue: jiraCreateIssueTool,
   jira_get_create_meta: jiraGetCreateMetaTool,
+  jira_sprint_list: jiraSprintListTool,
+  jira_sprint_assign: jiraSprintAssignTool,
 };
 
 /**

@@ -6,7 +6,19 @@ import { loadConfig } from '../config';
 import { createJiraClient } from '../jira-client';
 import { logDebugEvent } from '../debug-logger';
 import { formatComment } from '../comment-formatter';
+import { boardIdFor, resolveSprint } from '../sprints';
 import type { CreatedIssue } from '../types';
+
+/** Pull a sprint id out of the shapes Jira uses for `customfield_10020`. */
+function toSprintId(value: unknown): number | undefined {
+  let candidate: unknown = value;
+  if (Array.isArray(candidate)) candidate = candidate[0];
+  if (candidate !== null && typeof candidate === 'object' && 'id' in candidate) {
+    candidate = (candidate as { id: unknown }).id;
+  }
+  const id = Number(candidate);
+  return Number.isInteger(id) && id > 0 ? id : undefined;
+}
 
 // ────────────────────────────────────────────────────────────────
 // Tool definition
@@ -24,6 +36,7 @@ export const jiraCreateIssueTool = tool({
     labels: tool.schema.string().optional().describe('Comma-separated label names (e.g. "bug,frontend")'),
     assignee: tool.schema.string().optional().describe('Jira account ID of the assignee'),
     customFields: tool.schema.string().optional().describe('Custom field values as a JSON object keyed by field id (e.g. {"customfield_10495": {"value": "High"}}). Select/list fields need {value} or {id}; plain strings pass through.'),
+    sprint: tool.schema.string().optional().describe('Sprint id or name to move the created issue into via the Agile API (use this for Stories; the create screen may not accept the sprint field).'),
   },
 
   async execute(args, ctx) {
@@ -35,6 +48,7 @@ export const jiraCreateIssueTool = tool({
     const labelsRaw = args.labels as string | undefined;
     const assignee = args.assignee as string | undefined;
     const customFieldsRaw = args.customFields as string | undefined;
+    let sprintRequest = args.sprint as string | undefined;
 
     logDebugEvent('jira_create_issue.start', { projectKey, summary });
 
@@ -84,6 +98,16 @@ export const jiraCreateIssueTool = tool({
         }
       }
 
+      // Story screens reject customfield_10020 (sprint) with a 400. Pull the
+      // sprint out here and assign it through the Agile API after creation.
+      if (customFields && 'customfield_10020' in customFields) {
+        const extracted = toSprintId(customFields.customfield_10020);
+        delete customFields.customfield_10020;
+        if (sprintRequest === undefined && extracted !== undefined) {
+          sprintRequest = String(extracted);
+        }
+      }
+
       // Build params — only include optional fields when they have values
       const params: {
         projectKey: string;
@@ -113,7 +137,36 @@ export const jiraCreateIssueTool = tool({
       // Build the base URL for the browse link
       const baseUrl = config.baseUrl || process.env[config.baseUrlEnv] || '';
 
-      return `Issue created: ${created.key}\nURL: ${baseUrl}/browse/${created.key}\n\nSummary: ${summary}`;
+      let responseText = `Issue created: ${created.key}\nURL: ${baseUrl}/browse/${created.key}\n\nSummary: ${summary}`;
+
+      if (sprintRequest !== undefined && sprintRequest.trim() !== '') {
+        const trimmed = sprintRequest.trim();
+        const sprintOpts = /^\d+$/.test(trimmed)
+          ? { sprintId: Number(trimmed) }
+          : { sprintName: trimmed, boardId: boardIdFor(config) };
+
+        const sprint = await resolveSprint(client, sprintOpts);
+        if ('error' in sprint) {
+          responseText += `\n\nIssue created, but sprint assignment failed: ${sprint.message}`;
+          return responseText;
+        }
+
+        const assigned = await client.assignIssuesToSprint(sprint.id, [created.key]);
+        if ('error' in assigned) {
+          responseText += `\n\nIssue created, but sprint assignment failed: ${assigned.message}`;
+          return responseText;
+        }
+
+        responseText += `\n\nSprint: ${sprint.name} (${sprint.id}) — issue moved.`;
+        if (assigned.missing.length > 0) {
+          responseText += `\nWarning: ${created.key} not in the sprint after assignment.`;
+        }
+        if (assigned.verificationError) {
+          responseText += `\nVerification failed: ${assigned.verificationError}`;
+        }
+      }
+
+      return responseText;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       logDebugEvent('jira_create_issue.error', { error: msg });

@@ -22,13 +22,15 @@ const EXPECTED_TOOLS = [
   'jira_get_transitions',
   'jira_search_issues',
   'jira_search_users',
+  'jira_sprint_assign',
+  'jira_sprint_list',
   'jira_sync_progress',
   'jira_transition_issue',
   'jira_validate_config',
 ];
 
 describe('JIRA_TOOLS', () => {
-  it('exposes exactly the 13 public tool names', () => {
+  it('exposes exactly the 15 public tool names', () => {
     expect(Object.keys(JIRA_TOOLS).sort()).toEqual(EXPECTED_TOOLS);
   });
 
