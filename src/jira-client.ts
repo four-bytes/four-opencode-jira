@@ -342,22 +342,40 @@ export class JiraClient {
   /**
    * Search for Jira users by query string.
    * GET /rest/api/3/users/search?query={query}
+   *
+   * Some tokens are not permitted to use `/users/search` (403
+   * error.no-permission). In that case retry once against
+   * `/user/search?query=...&maxResults=50`, which returns the same array shape.
    */
   async searchUsers(query: string): Promise<Array<{ accountId: string; displayName: string; emailAddress?: string }> | JiraError> {
-    const url = `${this.baseUrl}/rest/api/3/users/search?query=${encodeURIComponent(query)}`;
+    const headers = { 'Authorization': this.authHeader, 'Accept': 'application/json' };
+    const primaryUrl = `${this.baseUrl}/rest/api/3/users/search?query=${encodeURIComponent(query)}`;
+    const fallbackUrl = `${this.baseUrl}/rest/api/3/user/search?query=${encodeURIComponent(query)}&maxResults=50`;
 
     try {
-      const response = await fetch(url, {
-        method: 'GET',
-        headers: {
-          'Authorization': this.authHeader,
-          'Accept': 'application/json',
-        },
-      });
+      let endpoint = 'users/search';
+      let response = await fetch(primaryUrl, { method: 'GET', headers });
+
+      if (response.status === 403) {
+        logDebugEvent('jira_client.searchUsers.forbidden', { query, endpoint, status: 403 });
+        endpoint = 'user/search';
+        response = await fetch(fallbackUrl, { method: 'GET', headers });
+      }
 
       if (!response.ok) {
         const body = await response.text();
-        logDebugEvent('jira_client.searchUsers.error', { query, status: response.status, body: body.substring(0, 500) });
+
+        if (response.status === 403) {
+          logDebugEvent('jira_client.searchUsers.forbidden', { query, endpoint, status: 403, body: body.substring(0, 500) });
+          const detail = body ? ` (${body.substring(0, 200)})` : '';
+          return {
+            error: true,
+            status: 403,
+            message: `Jira denied user search (403 error.no-permission). The API token has no user-search permission. Assign by account id instead: pass the Jira account id to jira_assign_issue, or set "assigneeAccountId" in .opencode/jira.json.${detail}`,
+          };
+        }
+
+        logDebugEvent('jira_client.searchUsers.error', { query, endpoint, status: response.status, body: body.substring(0, 500) });
         return {
           error: true,
           status: response.status,
@@ -366,7 +384,7 @@ export class JiraClient {
       }
 
       const data = await response.json() as Array<{ accountId: string; displayName: string; emailAddress?: string }>;
-      logDebugEvent('jira_client.searchUsers.success', { query, count: data.length });
+      logDebugEvent('jira_client.searchUsers.success', { query, endpoint, count: data.length });
       return data;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

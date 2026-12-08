@@ -7,6 +7,7 @@ import { createJiraClient } from '../jira-client';
 import { logDebugEvent } from '../debug-logger';
 import { formatComment } from '../comment-formatter';
 import { boardIdFor, resolveSprint } from '../sprints';
+import { formatPriorityOptions, matchPriority, priorityOptions } from '../create-meta';
 import type { CreatedIssue } from '../types';
 
 /** Pull a sprint id out of the shapes Jira uses for `customfield_10020`. */
@@ -109,6 +110,39 @@ export const jiraCreateIssueTool = tool({
       }
 
       // Build params — only include optional fields when they have values
+      const resolvedIssueType = issueType || config.defaultIssueType || 'Story';
+
+      // Validate the requested priority against the create screen before
+      // creating anything. Best effort: if the metadata request fails or the
+      // issue type cannot be resolved, proceed with the user-supplied value.
+      let resolvedPriority = priority;
+      if (priority) {
+        try {
+          const types = await client.getCreateMetaIssueTypes(projectKey);
+          const type = 'error' in types
+            ? undefined
+            : types.issueTypes.find(t => t.name.toLowerCase() === resolvedIssueType.toLowerCase());
+
+          if (type) {
+            const meta = await client.getCreateMetaFields(projectKey, type.id);
+            if (!('error' in meta)) {
+              const options = priorityOptions(meta.fields);
+              if (options.length > 0) {
+                const match = matchPriority(options, priority);
+                if (!match) {
+                  const allowed = formatPriorityOptions(options);
+                  return `Error: Invalid priority "${priority}". Allowed values for ${projectKey}/${type.name}: ${allowed}. The issue was not created.`;
+                }
+                resolvedPriority = match.value;
+              }
+            }
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          logDebugEvent('jira_create_issue.priority_validation_error', { priority, error: msg });
+        }
+      }
+
       const params: {
         projectKey: string;
         summary: string;
@@ -118,10 +152,10 @@ export const jiraCreateIssueTool = tool({
         labels?: string[];
         assignee?: string;
         customFields?: Record<string, unknown>;
-      } = { projectKey, summary, issueType: issueType || config.defaultIssueType || 'Story' };
+      } = { projectKey, summary, issueType: resolvedIssueType };
 
       if (descAdf) params.description = descAdf;
-      if (priority) params.priority = priority;
+      if (resolvedPriority) params.priority = resolvedPriority;
       if (labels && labels.length > 0) params.labels = labels;
       if (assignee) params.assignee = assignee;
       if (customFields) params.customFields = customFields;
