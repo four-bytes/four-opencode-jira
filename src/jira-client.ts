@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 Four Bytes
 
-import type { JiraConfig, JiraIssue, CommentResult, Transition, JiraError, CreatedIssue, SearchResult, CreateMetaIssueType, CreateMetaField, CreateMetaIssueTypesResult, CreateMetaFieldsResult, Sprint, SprintListResult, SprintAssignResult } from './types';
+import type { AccessProfile, JiraConfig, JiraIssue, CommentResult, Transition, JiraError, CreatedIssue, SearchResult, CreateMetaIssueType, CreateMetaField, CreateMetaIssueTypesResult, CreateMetaFieldsResult, Sprint, SprintListResult, SprintAssignResult } from './types';
 import { getCredential } from './config';
 import { logDebugEvent } from './debug-logger';
+import { redactSecrets } from './redact';
 
 // ────────────────────────────────────────────────────────────────
 // JiraClient — Jira REST API v3 wrapper
@@ -17,6 +18,58 @@ const MAX_SEARCH_RESULTS = 5000;
  * `/rest/api/3/search/jql` returns issue ids only unless fields are named.
  */
 const DEFAULT_SEARCH_FIELDS = ['summary', 'status', 'assignee'];
+
+/** HTTP statuses that may be retried for idempotent reads. */
+const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
+
+/** Constructor options — all values fall back to safe defaults. */
+export interface JiraClientOptions {
+  profile?: AccessProfile;
+  timeoutMs?: number;
+  readRetries?: number;
+  metadataTtlSeconds?: number;
+  /** Test-only backoff base; production default is 250 ms. */
+  retryBaseDelayMs?: number;
+}
+
+// ────────────────────────────────────────────────────────────────
+// Metadata cache + transport-option clamping
+// ────────────────────────────────────────────────────────────────
+
+/**
+ * Process-wide create-metadata cache shared by every client instance.
+ * Each tool constructs a fresh client, so an instance field would never hit.
+ */
+const metadataCache = new Map<string, { expiresAt: number; value: unknown }>();
+
+/** Drop all cached create metadata (tests/operators). */
+export function clearMetadataCache(): void {
+  metadataCache.clear();
+}
+
+/** Clamp an untrusted timeout to 1..120 s. */
+function clampTimeoutMs(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 30000;
+  return Math.min(Math.max(Math.round(value), 1000), 120000);
+}
+
+/** Clamp an untrusted retry count to 0..5. */
+function clampReadRetries(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 2;
+  return Math.min(Math.max(Math.trunc(value), 0), 5);
+}
+
+/** Clamp an untrusted metadata TTL to 0..86400 s; 0 disables the cache. */
+function clampMetadataTtlSeconds(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 300;
+  return Math.min(Math.max(value, 0), 86400);
+}
+
+/** Clamp an untrusted backoff base to >= 0. */
+function clampRetryBaseDelayMs(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 250;
+  return Math.max(0, value);
+}
 
 /** Raw sprint payload as returned by the Agile API (`id` may arrive as a string). */
 interface AgileSprint {
@@ -78,11 +131,111 @@ function userSearchForbidden(body: string): JiraError {
 export class JiraClient {
   private baseUrl: string;
   private authHeader: string;
+  private profile: AccessProfile;
+  private timeoutMs: number;
+  private readRetries: number;
+  private metadataTtlSeconds: number;
+  private retryBaseDelayMs: number;
 
-  constructor(baseUrl: string, email: string, apiToken: string) {
+  constructor(baseUrl: string, email: string, apiToken: string, options: JiraClientOptions = {}) {
     // Strip trailing slash from base URL
     this.baseUrl = baseUrl.replace(/\/+$/, '');
     this.authHeader = `Basic ${btoa(`${email}:${apiToken}`)}`;
+    this.profile = options.profile ?? 'write';
+    this.timeoutMs = clampTimeoutMs(options.timeoutMs);
+    this.readRetries = clampReadRetries(options.readRetries);
+    this.metadataTtlSeconds = clampMetadataTtlSeconds(options.metadataTtlSeconds);
+    this.retryBaseDelayMs = clampRetryBaseDelayMs(options.retryBaseDelayMs);
+  }
+
+  // ──────────────────────────────────────────────────────────────
+  // Shared HTTP layer
+  // ──────────────────────────────────────────────────────────────
+
+  /**
+   * The single HTTP entry point. Attaches a timeout signal to every call and
+   * retries ONLY idempotent methods (GET or no method) on network errors and
+   * on 429/502/503/504, up to `readRetries` extra attempts with exponential
+   * backoff. Mutations are never retried.
+   */
+  private async request(url: string, init: RequestInit = {}): Promise<Response> {
+    const method = (init.method ?? 'GET').toUpperCase();
+    const idempotent = method === 'GET';
+    const attempts = idempotent ? Math.max(1, this.readRetries + 1) : 1;
+
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      const requestInit: RequestInit = {
+        ...init,
+        signal: AbortSignal.timeout(this.timeoutMs),
+      };
+
+      try {
+        const response = await fetch(url, requestInit);
+        if (idempotent && RETRYABLE_STATUSES.has(response.status) && attempt < attempts) {
+          // Release the unread body before backing off; a cancel failure must not mask the retry.
+          try {
+            await response.body?.cancel();
+          } catch {
+            // ignore
+          }
+          await this.sleep(this.retryBaseDelayMs * 2 ** (attempt - 1));
+          continue;
+        }
+        return response;
+      } catch (err) {
+        if (idempotent && attempt < attempts) {
+          await this.sleep(this.retryBaseDelayMs * 2 ** (attempt - 1));
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    // Unreachable — the loop always returns or throws.
+    throw new Error('Request failed');
+  }
+
+  /** Read a non-OK response body with credentials masked. */
+  private async readErrorBody(response: Response): Promise<string> {
+    return redactSecrets(await response.text());
+  }
+
+  /** Backoff helper — setTimeout keeps this independent of the fetch stub. */
+  private sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  /**
+   * Return a structured error when the active profile forbids mutations.
+   * Reads are allowed for every profile.
+   */
+  private blockedMutation(): JiraError | null {
+    if (this.profile === 'write') return null;
+    return {
+      error: true,
+      status: 403,
+      message: `Blocked by Jira access profile "${this.profile}": this operation changes Jira data. Set "profile": "write" in .opencode/jira.json to allow it.`,
+    };
+  }
+
+  /** Read a cached metadata value when present and unexpired. */
+  private cacheGet<T>(key: string): T | undefined {
+    const entry = metadataCache.get(key);
+    if (!entry) return undefined;
+    if (entry.expiresAt <= Date.now()) {
+      metadataCache.delete(key);
+      return undefined;
+    }
+    return entry.value as T;
+  }
+
+  /** Store a metadata value; a TTL of 0 disables the cache. */
+  private cacheSet(key: string, value: unknown): void {
+    if (this.metadataTtlSeconds <= 0) return;
+    metadataCache.set(key, {
+      expiresAt: Date.now() + this.metadataTtlSeconds * 1000,
+      value,
+    });
   }
 
   /**
@@ -93,7 +246,7 @@ export class JiraClient {
     const url = `${this.baseUrl}/rest/api/3/issue/${encodeURIComponent(issueKey)}?fields=summary,status,description,assignee,labels`;
 
     try {
-      const response = await fetch(url, {
+      const response = await this.request(url, {
         method: 'GET',
         headers: {
           'Authorization': this.authHeader,
@@ -102,7 +255,7 @@ export class JiraClient {
       });
 
       if (!response.ok) {
-        const body = await response.text();
+        const body = await this.readErrorBody(response);
         logDebugEvent('jira_client.getIssue.error', { issueKey, status: response.status, body: body.substring(0, 500) });
         return {
           error: true,
@@ -115,7 +268,7 @@ export class JiraClient {
       logDebugEvent('jira_client.getIssue.success', { issueKey, summary: data.fields?.summary });
       return data;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = redactSecrets(err instanceof Error ? err.message : String(err));
       logDebugEvent('jira_client.getIssue.exception', { issueKey, error: msg });
       return {
         error: true,
@@ -130,6 +283,9 @@ export class JiraClient {
    * POST /rest/api/3/issue/{issueKey}/comment
    */
   async addComment(issueKey: string, body: string | object): Promise<CommentResult | JiraError> {
+    const blocked = this.blockedMutation();
+    if (blocked) return blocked;
+
     const url = `${this.baseUrl}/rest/api/3/issue/${encodeURIComponent(issueKey)}/comment`;
 
     // If body is a string, wrap it in ADF
@@ -138,7 +294,7 @@ export class JiraClient {
       : body;
 
     try {
-      const response = await fetch(url, {
+      const response = await this.request(url, {
         method: 'POST',
         headers: {
           'Authorization': this.authHeader,
@@ -149,7 +305,7 @@ export class JiraClient {
       });
 
       if (!response.ok) {
-        const respBody = await response.text();
+        const respBody = await this.readErrorBody(response);
         logDebugEvent('jira_client.addComment.error', { issueKey, status: response.status, body: respBody.substring(0, 500) });
         return {
           error: true,
@@ -162,7 +318,7 @@ export class JiraClient {
       logDebugEvent('jira_client.addComment.success', { issueKey, commentId: data.id });
       return data;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = redactSecrets(err instanceof Error ? err.message : String(err));
       logDebugEvent('jira_client.addComment.exception', { issueKey, error: msg });
       return {
         error: true,
@@ -180,7 +336,7 @@ export class JiraClient {
     const url = `${this.baseUrl}/rest/api/3/issue/${encodeURIComponent(issueKey)}/transitions`;
 
     try {
-      const response = await fetch(url, {
+      const response = await this.request(url, {
         method: 'GET',
         headers: {
           'Authorization': this.authHeader,
@@ -189,7 +345,7 @@ export class JiraClient {
       });
 
       if (!response.ok) {
-        const body = await response.text();
+        const body = await this.readErrorBody(response);
         logDebugEvent('jira_client.getTransitions.error', { issueKey, status: response.status, body: body.substring(0, 500) });
         return {
           error: true,
@@ -202,7 +358,7 @@ export class JiraClient {
       logDebugEvent('jira_client.getTransitions.success', { issueKey, count: data.transitions?.length || 0 });
       return data.transitions || [];
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = redactSecrets(err instanceof Error ? err.message : String(err));
       logDebugEvent('jira_client.getTransitions.exception', { issueKey, error: msg });
       return {
         error: true,
@@ -220,10 +376,13 @@ export class JiraClient {
    * @param accountId - Jira Cloud account ID, or null to unassign
    */
   async assignIssue(issueKey: string, accountId: string | null): Promise<true | JiraError> {
+    const blocked = this.blockedMutation();
+    if (blocked) return blocked;
+
     const url = `${this.baseUrl}/rest/api/3/issue/${encodeURIComponent(issueKey)}/assignee`;
 
     try {
-      const response = await fetch(url, {
+      const response = await this.request(url, {
         method: 'PUT',
         headers: {
           'Authorization': this.authHeader,
@@ -234,7 +393,7 @@ export class JiraClient {
       });
 
       if (response.status !== 204 && !response.ok) {
-        const body = await response.text();
+        const body = await this.readErrorBody(response);
         logDebugEvent('jira_client.assignIssue.error', { issueKey, accountId, status: response.status, body: body.substring(0, 500) });
         return {
           error: true,
@@ -246,7 +405,7 @@ export class JiraClient {
       logDebugEvent('jira_client.assignIssue.success', { issueKey, accountId });
       return true;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = redactSecrets(err instanceof Error ? err.message : String(err));
       logDebugEvent('jira_client.assignIssue.exception', { issueKey, error: msg });
       return { error: true, status: 0, message: `Network error: ${msg}` };
     }
@@ -260,10 +419,13 @@ export class JiraClient {
    * @param description - ADF document object, or null to clear the description
    */
   async updateDescription(issueKey: string, description: object | null): Promise<true | JiraError> {
+    const blocked = this.blockedMutation();
+    if (blocked) return blocked;
+
     const url = `${this.baseUrl}/rest/api/3/issue/${encodeURIComponent(issueKey)}`;
 
     try {
-      const response = await fetch(url, {
+      const response = await this.request(url, {
         method: 'PUT',
         headers: {
           'Authorization': this.authHeader,
@@ -274,7 +436,7 @@ export class JiraClient {
       });
 
       if (!response.ok && response.status !== 204) {
-        const body = await response.text();
+        const body = await this.readErrorBody(response);
         logDebugEvent('jira_client.updateDescription.error', { issueKey, status: response.status, body: body.substring(0, 500) });
         return {
           error: true,
@@ -286,7 +448,7 @@ export class JiraClient {
       logDebugEvent('jira_client.updateDescription.success', { issueKey });
       return true;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = redactSecrets(err instanceof Error ? err.message : String(err));
       logDebugEvent('jira_client.updateDescription.exception', { issueKey, error: msg });
       return { error: true, status: 0, message: `Network error: ${msg}` };
     }
@@ -300,7 +462,7 @@ export class JiraClient {
     const url = `${this.baseUrl}/rest/api/3/myself`;
 
     try {
-      const response = await fetch(url, {
+      const response = await this.request(url, {
         method: 'GET',
         headers: {
           'Authorization': this.authHeader,
@@ -309,7 +471,7 @@ export class JiraClient {
       });
 
       if (!response.ok) {
-        const body = await response.text();
+        const body = await this.readErrorBody(response);
         logDebugEvent('jira_client.testConnection.error', { status: response.status, body: body.substring(0, 500) });
         return {
           error: true,
@@ -321,7 +483,7 @@ export class JiraClient {
       logDebugEvent('jira_client.testConnection.success', {});
       return true;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = redactSecrets(err instanceof Error ? err.message : String(err));
       logDebugEvent('jira_client.testConnection.exception', { error: msg });
       return {
         error: true,
@@ -336,10 +498,13 @@ export class JiraClient {
    * POST /rest/api/3/issue/{issueKey}/transitions
    */
   async doTransition(issueKey: string, transitionId: string): Promise<void | JiraError> {
+    const blocked = this.blockedMutation();
+    if (blocked) return blocked;
+
     const url = `${this.baseUrl}/rest/api/3/issue/${encodeURIComponent(issueKey)}/transitions`;
 
     try {
-      const response = await fetch(url, {
+      const response = await this.request(url, {
         method: 'POST',
         headers: {
           'Authorization': this.authHeader,
@@ -350,7 +515,7 @@ export class JiraClient {
       });
 
       if (!response.ok && response.status !== 204) {
-        const body = await response.text();
+        const body = await this.readErrorBody(response);
         logDebugEvent('jira_client.doTransition.error', { issueKey, transitionId, status: response.status, body: body.substring(0, 500) });
         return {
           error: true,
@@ -361,7 +526,7 @@ export class JiraClient {
 
       logDebugEvent('jira_client.doTransition.success', { issueKey, transitionId });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = redactSecrets(err instanceof Error ? err.message : String(err));
       logDebugEvent('jira_client.doTransition.exception', { issueKey, transitionId, error: msg });
       return {
         error: true,
@@ -386,7 +551,7 @@ export class JiraClient {
 
     try {
       let endpoint = 'users/search';
-      const primary = await fetch(primaryUrl, { method: 'GET', headers });
+      const primary = await this.request(primaryUrl, { method: 'GET', headers });
       const primaryForbidden = primary.status === 403;
 
       // The primary endpoint answers with users directly — no fallback needed.
@@ -394,11 +559,11 @@ export class JiraClient {
       if (primaryForbidden) {
         logDebugEvent('jira_client.searchUsers.forbidden', { query, endpoint, status: 403 });
         endpoint = 'user/search';
-        response = await fetch(fallbackUrl, { method: 'GET', headers });
+        response = await this.request(fallbackUrl, { method: 'GET', headers });
       }
 
       if (!response.ok) {
-        const body = await response.text();
+        const body = await this.readErrorBody(response);
 
         if (response.status === 403) {
           logDebugEvent('jira_client.searchUsers.forbidden', { query, endpoint, status: 403, body: body.substring(0, 500) });
@@ -426,7 +591,7 @@ export class JiraClient {
       logDebugEvent('jira_client.searchUsers.success', { query, endpoint, count: data.length });
       return data;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = redactSecrets(err instanceof Error ? err.message : String(err));
       logDebugEvent('jira_client.searchUsers.exception', { query, error: msg });
       return { error: true, status: 0, message: `Network error: ${msg}` };
     }
@@ -460,8 +625,9 @@ export class JiraClient {
     if (options.nextPageToken) payload.nextPageToken = options.nextPageToken;
 
     try {
+      // A read, but POST — the shared layer deliberately does not retry it (no blind retries).
       // POST rather than GET — long JQL expressions blow past URL length limits.
-      const response = await fetch(url, {
+      const response = await this.request(url, {
         method: 'POST',
         headers: {
           'Authorization': this.authHeader,
@@ -472,7 +638,7 @@ export class JiraClient {
       });
 
       if (!response.ok) {
-        const body = await response.text();
+        const body = await this.readErrorBody(response);
         logDebugEvent('jira_client.searchIssues.error', { jql, status: response.status, body: body.substring(0, 500) });
         return {
           error: true,
@@ -489,7 +655,7 @@ export class JiraClient {
       logDebugEvent('jira_client.searchIssues.success', { jql, count: issues.length, isLast });
       return { issues, nextPageToken: data.nextPageToken, isLast };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = redactSecrets(err instanceof Error ? err.message : String(err));
       logDebugEvent('jira_client.searchIssues.exception', { jql, error: msg });
       return { error: true, status: 0, message: `Network error: ${msg}` };
     }
@@ -500,6 +666,10 @@ export class JiraClient {
    * GET /rest/api/3/issue/createmeta/{projectIdOrKey}/issuetypes
    */
   async getCreateMetaIssueTypes(projectKey: string): Promise<CreateMetaIssueTypesResult | JiraError> {
+    const cacheKey = `${this.baseUrl}|types|${projectKey}`;
+    const cached = this.cacheGet<CreateMetaIssueTypesResult>(cacheKey);
+    if (cached) return cached;
+
     const all: CreateMetaIssueType[] = [];
     let startAt = 0;
     const maxResults = 200;
@@ -507,13 +677,13 @@ export class JiraClient {
     try {
       while (true) {
         const url = `${this.baseUrl}/rest/api/3/issue/createmeta/${encodeURIComponent(projectKey)}/issuetypes?startAt=${startAt}&maxResults=${maxResults}`;
-        const response = await fetch(url, {
+        const response = await this.request(url, {
           method: 'GET',
           headers: { 'Authorization': this.authHeader, 'Accept': 'application/json' },
         });
 
         if (!response.ok) {
-          const body = await response.text();
+          const body = await this.readErrorBody(response);
           logDebugEvent('jira_client.getCreateMetaIssueTypes.error', { projectKey, status: response.status, body: body.substring(0, 500) });
           return { error: true, status: response.status, message: `Jira API error ${response.status}: ${body.substring(0, 200)}` };
         }
@@ -526,10 +696,12 @@ export class JiraClient {
         startAt += items.length;
       }
 
+      const result: CreateMetaIssueTypesResult = { issueTypes: all, total: all.length };
+      this.cacheSet(cacheKey, result);
       logDebugEvent('jira_client.getCreateMetaIssueTypes.success', { projectKey, count: all.length });
-      return { issueTypes: all, total: all.length };
+      return result;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = redactSecrets(err instanceof Error ? err.message : String(err));
       logDebugEvent('jira_client.getCreateMetaIssueTypes.exception', { projectKey, error: msg });
       return { error: true, status: 0, message: `Network error: ${msg}` };
     }
@@ -540,6 +712,10 @@ export class JiraClient {
    * GET /rest/api/3/issue/createmeta/{projectIdOrKey}/issuetypes/{issueTypeId}
    */
   async getCreateMetaFields(projectKey: string, issueTypeId: string): Promise<CreateMetaFieldsResult | JiraError> {
+    const cacheKey = `${this.baseUrl}|fields|${projectKey}|${issueTypeId}`;
+    const cached = this.cacheGet<CreateMetaFieldsResult>(cacheKey);
+    if (cached) return cached;
+
     const all: CreateMetaField[] = [];
     let startAt = 0;
     const maxResults = 200;
@@ -547,13 +723,13 @@ export class JiraClient {
     try {
       while (true) {
         const url = `${this.baseUrl}/rest/api/3/issue/createmeta/${encodeURIComponent(projectKey)}/issuetypes/${encodeURIComponent(issueTypeId)}?startAt=${startAt}&maxResults=${maxResults}`;
-        const response = await fetch(url, {
+        const response = await this.request(url, {
           method: 'GET',
           headers: { 'Authorization': this.authHeader, 'Accept': 'application/json' },
         });
 
         if (!response.ok) {
-          const body = await response.text();
+          const body = await this.readErrorBody(response);
           logDebugEvent('jira_client.getCreateMetaFields.error', { projectKey, issueTypeId, status: response.status, body: body.substring(0, 500) });
           return { error: true, status: response.status, message: `Jira API error ${response.status}: ${body.substring(0, 200)}` };
         }
@@ -566,10 +742,12 @@ export class JiraClient {
         startAt += items.length;
       }
 
+      const result: CreateMetaFieldsResult = { fields: all, total: all.length };
+      this.cacheSet(cacheKey, result);
       logDebugEvent('jira_client.getCreateMetaFields.success', { projectKey, issueTypeId, count: all.length });
-      return { fields: all, total: all.length };
+      return result;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = redactSecrets(err instanceof Error ? err.message : String(err));
       logDebugEvent('jira_client.getCreateMetaFields.exception', { projectKey, issueTypeId, error: msg });
       return { error: true, status: 0, message: `Network error: ${msg}` };
     }
@@ -591,13 +769,13 @@ export class JiraClient {
       // Cap the paging loop: a server that never reports isLast must not spin.
       for (let page = 0; page < 20; page += 1) {
         const url = `${this.baseUrl}/rest/agile/1.0/board/${boardId}/sprint?state=${stateParam}&startAt=${startAt}&maxResults=${maxResults}`;
-        const response = await fetch(url, {
+        const response = await this.request(url, {
           method: 'GET',
           headers: { 'Authorization': this.authHeader, 'Accept': 'application/json' },
         });
 
         if (!response.ok) {
-          const body = await response.text();
+          const body = await this.readErrorBody(response);
           logDebugEvent('jira_client.listSprints.error', { boardId, status: response.status, body: body.substring(0, 500) });
           return { error: true, status: response.status, message: `Jira API error ${response.status}: ${body.substring(0, 200)}` };
         }
@@ -615,7 +793,7 @@ export class JiraClient {
       logDebugEvent('jira_client.listSprints.success', { boardId, count: all.length });
       return { sprints: all };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = redactSecrets(err instanceof Error ? err.message : String(err));
       logDebugEvent('jira_client.listSprints.exception', { boardId, error: msg });
       return { error: true, status: 0, message: `Network error: ${msg}` };
     }
@@ -629,13 +807,13 @@ export class JiraClient {
     const url = `${this.baseUrl}/rest/agile/1.0/sprint/${sprintId}`;
 
     try {
-      const response = await fetch(url, {
+      const response = await this.request(url, {
         method: 'GET',
         headers: { 'Authorization': this.authHeader, 'Accept': 'application/json' },
       });
 
       if (!response.ok) {
-        const body = await response.text();
+        const body = await this.readErrorBody(response);
         logDebugEvent('jira_client.getSprint.error', { sprintId, status: response.status, body: body.substring(0, 500) });
         return { error: true, status: response.status, message: `Jira API error ${response.status}: ${body.substring(0, 200)}` };
       }
@@ -644,7 +822,7 @@ export class JiraClient {
       logDebugEvent('jira_client.getSprint.success', { sprintId, name: data.name });
       return toSprint(data);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = redactSecrets(err instanceof Error ? err.message : String(err));
       logDebugEvent('jira_client.getSprint.exception', { sprintId, error: msg });
       return { error: true, status: 0, message: `Network error: ${msg}` };
     }
@@ -655,6 +833,9 @@ export class JiraClient {
    * POST /rest/agile/1.0/sprint/{sprintId}/issue
    */
   async assignIssuesToSprint(sprintId: number, issueKeys: string[]): Promise<SprintAssignResult | JiraError> {
+    const blocked = this.blockedMutation();
+    if (blocked) return blocked;
+
     if (issueKeys.length === 0) {
       return { error: true, status: 0, message: 'No issue keys given.' };
     }
@@ -673,7 +854,7 @@ export class JiraClient {
     const url = `${this.baseUrl}/rest/agile/1.0/sprint/${sprintId}/issue`;
 
     try {
-      const response = await fetch(url, {
+      const response = await this.request(url, {
         method: 'POST',
         headers: {
           'Authorization': this.authHeader,
@@ -684,7 +865,7 @@ export class JiraClient {
       });
 
       if (!response.ok) {
-        const body = await response.text();
+        const body = await this.readErrorBody(response);
         logDebugEvent('jira_client.assignIssuesToSprint.error', { sprintId, status: response.status, body: body.substring(0, 500) });
         return { error: true, status: response.status, message: `Jira API error ${response.status}: ${body.substring(0, 200)}` };
       }
@@ -698,13 +879,13 @@ export class JiraClient {
         const jql = `key in (${issueKeys.join(', ')})`;
         const maxResults = Math.min(Math.max(issueKeys.length, 1), 5000);
         const verifyUrl = `${this.baseUrl}/rest/agile/1.0/sprint/${sprintId}/issue?jql=${encodeURIComponent(jql)}&fields=summary&maxResults=${maxResults}`;
-        const verify = await fetch(verifyUrl, {
+        const verify = await this.request(verifyUrl, {
           method: 'GET',
           headers: { 'Authorization': this.authHeader, 'Accept': 'application/json' },
         });
 
         if (!verify.ok) {
-          const body = await verify.text();
+          const body = await this.readErrorBody(verify);
           verificationError = `Jira API error ${verify.status}: ${body.substring(0, 200)}`;
         } else {
           const data = await verify.json() as { issues?: Array<{ key: string }> };
@@ -713,7 +894,7 @@ export class JiraClient {
           missing = issueKeys.filter((key) => !returned.has(key));
         }
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = redactSecrets(err instanceof Error ? err.message : String(err));
         verificationError = `Network error: ${msg}`;
       }
 
@@ -727,7 +908,7 @@ export class JiraClient {
 
       return { sprintId, sprintName: sprint.name, accepted: issueKeys, present, missing, verificationError };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = redactSecrets(err instanceof Error ? err.message : String(err));
       logDebugEvent('jira_client.assignIssuesToSprint.exception', { sprintId, error: msg });
       return { error: true, status: 0, message: `Network error: ${msg}` };
     }
@@ -749,6 +930,9 @@ export class JiraClient {
     assignee?: string;
     customFields?: Record<string, unknown>;
   }): Promise<CreatedIssue | JiraError> {
+    const blocked = this.blockedMutation();
+    if (blocked) return blocked;
+
     const url = `${this.baseUrl}/rest/api/3/issue`;
 
     // Custom fields merge first so reserved keys (project/summary/issuetype)
@@ -776,7 +960,7 @@ export class JiraClient {
     logDebugEvent('jira_client.create_issue.start', { projectKey: params.projectKey, summaryLength: params.summary.length });
 
     try {
-      const response = await fetch(url, {
+      const response = await this.request(url, {
         method: 'POST',
         headers: {
           'Authorization': this.authHeader,
@@ -787,7 +971,7 @@ export class JiraClient {
       });
 
       if (!response.ok) {
-        const body = await response.text();
+        const body = await this.readErrorBody(response);
         logDebugEvent('jira_client.create_issue.error', { status: response.status, body: body.substring(0, 500) });
         return {
           error: true,
@@ -800,7 +984,7 @@ export class JiraClient {
       logDebugEvent('jira_client.create_issue.success', { issueKey: data.key });
       return data;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = redactSecrets(err instanceof Error ? err.message : String(err));
       logDebugEvent('jira_client.create_issue.exception', { error: msg });
       return {
         error: true,
@@ -834,5 +1018,10 @@ export function createJiraClient(config: JiraConfig): JiraClient | null {
   }
 
   logDebugEvent('jira_client.create.success', { baseUrl: baseUrl.replace(/\/\/.*@/, '//***@') });
-  return new JiraClient(baseUrl, email, apiToken);
+  return new JiraClient(baseUrl, email, apiToken, {
+    profile: config.profile,
+    timeoutMs: config.http?.timeoutMs,
+    readRetries: config.http?.readRetries,
+    metadataTtlSeconds: config.cache?.metadataTtlSeconds,
+  });
 }

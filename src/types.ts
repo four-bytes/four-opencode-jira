@@ -29,6 +29,20 @@ export interface SprintConfig {
   boardId?: number;
 }
 
+/** How much of the Jira surface the client may touch. */
+export type AccessProfile = 'read' | 'write' | 'diagnostic';
+
+/** HTTP transport tuning. */
+export interface HttpConfig {
+  timeoutMs: number;
+  readRetries: number;
+}
+
+/** Metadata caching tuning. */
+export interface CacheConfig {
+  metadataTtlSeconds: number;
+}
+
 export interface JiraConfig {
   enabled: boolean;
   projectKey: string;
@@ -46,6 +60,12 @@ export interface JiraConfig {
   issueKeyDetection: IssueKeyDetectionConfig;
   comments: CommentsConfig;
   transitions: TransitionsConfig;
+  /** Active access profile — `read`/`diagnostic` block every mutation. */
+  profile?: AccessProfile;
+  /** HTTP transport tuning (timeout, safe read retries). */
+  http?: HttpConfig;
+  /** Metadata cache tuning. */
+  cache?: CacheConfig;
   /** Default Agile board used by the sprint tools. */
   sprint?: SprintConfig;
   /**
@@ -82,6 +102,14 @@ export const DEFAULT_CONFIG: JiraConfig = {
       done: 'Done',
       blocked: 'Blocked',
     },
+  },
+  profile: 'write',
+  http: {
+    timeoutMs: 30000,
+    readRetries: 2,
+  },
+  cache: {
+    metadataTtlSeconds: 300,
   },
 };
 

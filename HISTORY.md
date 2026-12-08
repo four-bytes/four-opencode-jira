@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.14.0] — 2026-12-08
+
+### Added
+
+- Shared HTTP layer (#44): every Jira request carries an explicit
+  `AbortSignal.timeout` (configurable via `http.timeoutMs`), so no call can
+  hang forever.
+- Safe read retries (#44): idempotent GETs retry network/timeout errors and
+  `429`/`502`/`503`/`504` responses with exponential backoff
+  (`http.readRetries`, default 2). Mutations (`POST`/`PUT`) are never retried.
+- Access profiles (#44): `profile` (`write` default, `read`, `diagnostic`).
+  `read`/`diagnostic` block all six mutating operations with an actionable
+  error while leaving reads available.
+- Targeted metadata cache (#44): create-metadata (issue types and fields) is
+  cached process-wide and shared across tool calls for
+  `cache.metadataTtlSeconds` (default 300; `0` disables).
+- Transport options (#44) are clamped to safe ranges (`http.timeoutMs`,
+  `http.readRetries`, `cache.metadataTtlSeconds`) so untrusted config values
+  cannot disable the timeout or flood retries.
+- Retryable response bodies are released before a retry, and exception
+  messages are passed through `redactSecrets`.
+- `redactSecrets` (#44): `Basic`/`Bearer` values, URL credentials, sensitive
+  JSON/assignment keys and query tokens are masked in error messages and debug
+  logs.
+
+### Tests
+
+- Coverage for the timeout signal, read retry vs. no-mutation-retry, profile
+  blocking, cross-instance metadata caching/TTL, real abort-on-timeout and
+  error-body redaction.
+
 ## [0.13.1] — 2026-12-08
 
 ### Fixed

@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { loadConfig, getEnvVar } from '../config';
 import { createJiraClient } from '../jira-client';
 import { logDebugEvent } from '../debug-logger';
+import { redactSecrets } from '../redact';
 import type { JiraConfig, ValidationField, ValidationReport, Transition } from '../types';
 
 // ────────────────────────────────────────────────────────────────
@@ -63,14 +64,14 @@ export const jiraValidateConfigTool = tool({
         config = loadConfig(ctx.directory);
         configValid = {
           status: 'ok',
-          message: `Valid JSON. projectKey=${config.projectKey}, enabled=${config.enabled}`,
+          message: `Valid JSON. projectKey=${config.projectKey}, enabled=${config.enabled}, profile=${config.profile}, timeoutMs=${config.http?.timeoutMs}, readRetries=${config.http?.readRetries}`,
         };
       } catch (err) {
         config = {} as JiraConfig;
         configValid = {
           status: 'error',
           message: 'Invalid JSON',
-          detail: String(err),
+          detail: redactSecrets(String(err)),
         };
       }
 
@@ -169,7 +170,7 @@ export const jiraValidateConfigTool = tool({
           } catch (err) {
             apiReachable = {
               status: 'error',
-              message: `Connection failed: ${err instanceof Error ? err.message : String(err)}`,
+              message: `Connection failed: ${redactSecrets(err instanceof Error ? err.message : String(err))}`,
             };
           }
         } else {
@@ -193,7 +194,7 @@ export const jiraValidateConfigTool = tool({
 
       return formatValidation(report);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = redactSecrets(err instanceof Error ? err.message : String(err));
       logDebugEvent('jira_validate_config.error', { error: msg });
       return `Error: ${msg}`;
     }

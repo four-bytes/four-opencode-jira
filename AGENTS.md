@@ -19,7 +19,7 @@ Pointer to central standards: `~/ai-shared-rules/AGENTS.md` and meta-repo `four-
 ## This Plugin
 - Plugin name: four-opencode-jira
 - Description: Jira REST API integration tools for opencode agents — 15 tools (get_issue, add_comment, transition, extract_key, edit_description, sync_progress, validate_config, assign, get_transitions, search_users, search_issues, create_issue, get_create_meta, sprint_list, sprint_assign), project-local .opencode/jira.json config, optional hook automation, TUI sidebar. Source: Perplexity P49.
-- Status: v0.13.1 (P4, #66) — 15 tools; also a stdio MCP server via `exports["./mcp"]` → `dist/mcp.js` (read-only by default, `--root` mandatory).
+- Status: v0.14.0 (P4, #44) — 15 tools; also a stdio MCP server via `exports["./mcp"]` → `dist/mcp.js` (read-only by default, `--root` mandatory).
 
 ## Workflow
 Issues → Branch → PR → Merge (feature workflow)

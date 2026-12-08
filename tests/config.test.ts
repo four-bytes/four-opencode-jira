@@ -58,6 +58,22 @@ describe('loadConfig', () => {
     expect(config.transitions.enabled).toBe(false);
   });
 
+  it('includes the HTTP hardening defaults', () => {
+    const config = loadConfig(tmpDir);
+    expect(config.profile).toBe('write');
+    expect(config.http?.timeoutMs).toBe(30000);
+    expect(config.http?.readRetries).toBe(2);
+    expect(config.cache?.metadataTtlSeconds).toBe(300);
+  });
+
+  it('a partial http override keeps the other defaults', () => {
+    createJiraJson(tmpDir, { http: { timeoutMs: 5000 } });
+
+    const config = loadConfig(tmpDir);
+    expect(config.http?.timeoutMs).toBe(5000);
+    expect(config.http?.readRetries).toBe(2);
+  });
+
   it('loads and merges custom config from jira.json', () => {
     createJiraJson(tmpDir, {
       projectKey: 'CUSTOM',
