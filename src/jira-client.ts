@@ -130,6 +130,8 @@ function userSearchForbidden(body: string): JiraError {
 
 export class JiraClient {
   private baseUrl: string;
+  /** Account identity (email, never the token) used to partition the cache. */
+  private accountKey: string;
   private authHeader: string;
   private profile: AccessProfile;
   private timeoutMs: number;
@@ -140,6 +142,7 @@ export class JiraClient {
   constructor(baseUrl: string, email: string, apiToken: string, options: JiraClientOptions = {}) {
     // Strip trailing slash from base URL
     this.baseUrl = baseUrl.replace(/\/+$/, '');
+    this.accountKey = email;
     this.authHeader = `Basic ${btoa(`${email}:${apiToken}`)}`;
     this.profile = options.profile ?? 'write';
     this.timeoutMs = clampTimeoutMs(options.timeoutMs);
@@ -666,7 +669,7 @@ export class JiraClient {
    * GET /rest/api/3/issue/createmeta/{projectIdOrKey}/issuetypes
    */
   async getCreateMetaIssueTypes(projectKey: string): Promise<CreateMetaIssueTypesResult | JiraError> {
-    const cacheKey = `${this.baseUrl}|types|${projectKey}`;
+    const cacheKey = `${this.baseUrl}|${this.accountKey}|types|${projectKey}`;
     const cached = this.cacheGet<CreateMetaIssueTypesResult>(cacheKey);
     if (cached) return cached;
 
@@ -712,7 +715,7 @@ export class JiraClient {
    * GET /rest/api/3/issue/createmeta/{projectIdOrKey}/issuetypes/{issueTypeId}
    */
   async getCreateMetaFields(projectKey: string, issueTypeId: string): Promise<CreateMetaFieldsResult | JiraError> {
-    const cacheKey = `${this.baseUrl}|fields|${projectKey}|${issueTypeId}`;
+    const cacheKey = `${this.baseUrl}|${this.accountKey}|fields|${projectKey}|${issueTypeId}`;
     const cached = this.cacheGet<CreateMetaFieldsResult>(cacheKey);
     if (cached) return cached;
 
