@@ -131,12 +131,21 @@ function userSearchForbidden(body: string): JiraError {
 /**
  * Stable leading text of every profile-blocked mutation (#145).
  *
- * Exported because `src/mcp/server.ts` classifies tool output by its leading
- * text: the MCP server must report this block as `isError: true`, or a
+ * The MCP server must report this block as `isError: true`, or a
  * `--allow-write` server with `profile: "read"` advertises the mutating tools
- * in `tools/list` and then answers every call with an ordinary result. One
- * constant, used by the message builder below and the prefix list, so the two
- * gates cannot drift apart.
+ * in `tools/list` and then answers every call with an ordinary result.
+ *
+ * Being exported guarantees exactly one thing: **one source for the wording**.
+ * The message builder below and the prefix list in `src/mcp/server.ts` read
+ * this constant, so the two cannot disagree about how the block is spelled.
+ *
+ * It does **not** carry the classification on its own. Every tool prefixes the
+ * client error, so what the MCP client receives is
+ * `Error creating issue: Blocked by Jira access profile "read": …`, matched by
+ * the generic `Error ` entry of `FAILURE_PREFIXES` — not by this constant. The
+ * list entry is belt and braces for a future tool that returns the message
+ * unwrapped (no `Error …` in front); a new wrapper without `Error` would need
+ * its own prefix.
  */
 export const BLOCKED_MUTATION_PREFIX = 'Blocked by Jira access profile "';
 

@@ -17,9 +17,14 @@
   a success) deliberately stay successful results.
 - **The `profile` block reaches MCP as an error.** With `--allow-write` and
   `profile: "read"`, the mutating tools are registered, and the client refuses
-  every call. The message is now built from an exported
+  every call. The message is built from an exported
   `BLOCKED_MUTATION_PREFIX` (`src/jira-client.ts`) that is also an entry of the
-  prefix list, so `tools/list` and the call result no longer disagree.
+  prefix list, so `tools/list` and the call result no longer disagree. What the
+  constant really guarantees is a single definition of the wording: the
+  classification itself runs through the generic `Error ` entry, because every
+  tool wraps the client message (`Error creating issue: Blocked by Jira access
+  profile "read": …`). The explicit entry covers a tool returning that message
+  unwrapped.
 - **`--root` must be readable and searchable.** `assertRoot` only `stat`-checked
   the path, so a directory that existed but was unreadable started the server
   and degraded into "Jira not configured" / "config missing" on every call.

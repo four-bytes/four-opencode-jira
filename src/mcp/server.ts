@@ -157,8 +157,13 @@ export const FAILURE_PREFIXES = [
   // transition-issue.ts:57 / get-transitions.ts:35) stays successful.
   'No transition matching "',
   // jira-only (#145): the access profile forbids every mutation
-  // (jira-client.ts `blockedMutation`). The prefix is exported from that one
-  // place, so the message and this list cannot drift apart.
+  // (jira-client.ts `blockedMutationMessage`). In practice the tools wrap the
+  // client message, so a call reads `Error creating issue: Blocked by Jira
+  // access profile "read": …` and the generic `Error ` entry above is what
+  // matches. This entry guarantees two things of its own: the wording is
+  // imported from `src/jira-client.ts`, so builder and list cannot disagree
+  // about the text, and an *unwrapped* return of `blockedMutationMessage()`
+  // would still be classified — no tool produces one today.
   BLOCKED_MUTATION_PREFIX,
 ] as const;
 
