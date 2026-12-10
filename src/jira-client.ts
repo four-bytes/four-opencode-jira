@@ -128,6 +128,35 @@ function userSearchForbidden(body: string): JiraError {
   };
 }
 
+/**
+ * Stable leading text of every profile-blocked mutation (#145).
+ *
+ * The MCP server must report this block as `isError: true`, or a
+ * `--allow-write` server with `profile: "read"` advertises the mutating tools
+ * in `tools/list` and then answers every call with an ordinary result.
+ *
+ * Being exported guarantees exactly one thing: **one source for the wording**.
+ * The message builder below and the prefix list in `src/mcp/server.ts` read
+ * this constant, so the two cannot disagree about how the block is spelled.
+ *
+ * It does **not** carry the classification on its own. Every tool prefixes the
+ * client error, so what the MCP client receives is
+ * `Error creating issue: Blocked by Jira access profile "read": …`, matched by
+ * the generic `Error ` entry of `FAILURE_PREFIXES` — not by this constant. The
+ * list entry is belt and braces for a future tool that returns the message
+ * unwrapped (no `Error …` in front); a new wrapper without `Error` would need
+ * its own prefix.
+ */
+export const BLOCKED_MUTATION_PREFIX = 'Blocked by Jira access profile "';
+
+/** The actionable message for a mutation the active profile forbids. */
+export function blockedMutationMessage(profile: AccessProfile): string {
+  return (
+    `${BLOCKED_MUTATION_PREFIX}${profile}": this operation changes Jira data. ` +
+    'Set "profile": "write" in .opencode/jira.json to allow it.'
+  );
+}
+
 export class JiraClient {
   private baseUrl: string;
   /** Account identity (email, never the token) used to partition the cache. */
@@ -217,7 +246,7 @@ export class JiraClient {
     return {
       error: true,
       status: 403,
-      message: `Blocked by Jira access profile "${this.profile}": this operation changes Jira data. Set "profile": "write" in .opencode/jira.json to allow it.`,
+      message: blockedMutationMessage(this.profile),
     };
   }
 

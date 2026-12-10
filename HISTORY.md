@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.15.0 — MCP error semantics, readable --root, graceful stdin EOF (#145)
+
+### Fixed
+
+- **MCP failures no longer look like success.** `tools/call` never set
+  `isError`, and every tool body catches its own exception and returns a string
+  — so `Jira not configured. …`, `Search failed: …` and `Error …` reached the
+  model as ordinary answers. A throw from a tool now becomes a result with
+  `isError: true` and the message as text (not a JSON-RPC error). Swallowed
+  failures are recognised by `FAILURE_PREFIXES` in `src/mcp/server.ts`, one
+  explicit documented list measured from the real return statements in
+  `src/tools/` and `src/jira-client.ts` (each entry with its `file:line`).
+  Empty answers (`No issues found for JQL: …`, `No users found for …`,
+  `No transitions available for …`, the validation report, warnings appended to
+  a success) deliberately stay successful results.
+- **The `profile` block reaches MCP as an error.** With `--allow-write` and
+  `profile: "read"`, the mutating tools are registered, and the client refuses
+  every call. The message is built from an exported
+  `BLOCKED_MUTATION_PREFIX` (`src/jira-client.ts`) that is also an entry of the
+  prefix list, so `tools/list` and the call result no longer disagree. What the
+  constant really guarantees is a single definition of the wording: the
+  classification itself runs through the generic `Error ` entry, because every
+  tool wraps the client message (`Error creating issue: Blocked by Jira access
+  profile "read": …`). The explicit entry covers a tool returning that message
+  unwrapped.
+- **`--root` must be readable and searchable.** `assertRoot` only `stat`-checked
+  the path, so a directory that existed but was unreadable started the server
+  and degraded into "Jira not configured" / "config missing" on every call.
+  `accessSync(root, R_OK | X_OK)` now runs in the same guard and exits 2 before
+  the transport opens.
+- **stdin EOF awaits in-flight calls.** The shutdown handler called
+  `server.close()` and exited, dropping every `tools/call` that was still
+  running: with a piped batch the call response never arrived and the process
+  exited 0. `InFlightTracker` counts running handlers; `drainInFlight` awaits
+  them with a bounded 5 s wait (`SHUTDOWN_GRACE_MS`), then closes and exits — 0
+  when everything settled, 1 plus one stderr line naming the backlog when the
+  bound expired. The stdout flush awaits a zero-length write callback (ordered
+  behind every queued response), honours a `false` return with `'drain'`, and
+  because Bun resolves that callback while bytes are still buffered, the success
+  path sets `process.exitCode` and lets the loop drain, with an unref'd 1 s
+  watchdog (`STDOUT_FLUSH_MS`) armed only while draining.
+
+### Tests
+
+- New `tests/mcp-error-semantics.test.ts`: throw → `isError`, every prefix →
+  `isError`, verbatim source strings with counter-examples, the profile block
+  against a normal render, empty answers stay clean, drain/tracker and
+  flush/watchdog behaviour.
+- New `tests/mcp-stdin-eof.test.ts`: spawns `dist/mcp.js`, pipes `initialize` +
+  `tools/list` + `jira_validate_config` against a local HTTP server that never
+  answers → all three responses and exit 0; a call beyond the 5 s bound → exit
+  non-zero with the stderr line.
+- `tests/mcp.test.ts` grew the unreadable-root case (chmod 000, restored
+  afterwards) and the `profile: "read"` → `isError` case.
+
 ## [0.14.1] — 2026-12-08
 
 ### Fixed

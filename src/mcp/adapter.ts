@@ -16,6 +16,7 @@
 
 import { tool } from '@opencode-ai/plugin';
 import type { ToolContext, ToolDefinition } from '@opencode-ai/plugin';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { toJsonSchema, toolResultToContent, v1ToolContext } from '../tool-registry';
 import type { V2ToolExecutionContext } from '../tool-registry';
 
@@ -49,27 +50,46 @@ export function parseToolInput(
   return schema.parse(rawArguments ?? {}) as Parameters<typeof definition.execute>[0];
 }
 
-/** A single MCP text content block. */
-export interface McpTextContent {
-  type: 'text';
-  text: string;
-}
+/**
+ * The MCP `tools/call` result shape this adapter emits.
+ *
+ * The SDK's own type, not a hand-rolled literal: `isError` and
+ * `structuredContent` are part of the protocol, and a local copy drifts the
+ * moment the SDK adds a field (#145).
+ */
+export type McpCallToolResult = CallToolResult;
 
-/** The MCP `tools/call` result shape this adapter emits. */
-export interface McpCallToolResult {
-  content: McpTextContent[];
+/** Options for {@link toCallToolResult}. */
+export interface CallToolResultOptions {
+  /**
+   * Marks the text as a failure so the client shows it as an error instead of
+   * an ordinary answer. Set by the `tools/call` handler for a thrown exception
+   * and for a swallowed failure it recognises (see `FAILURE_PREFIXES` in
+   * `src/mcp/server.ts`).
+   */
+  readonly isError?: boolean;
 }
 
 /**
  * Maps a tool result to MCP content blocks.
  *
- * The text extraction is `toolResultToContent` (`src/tool-registry.ts:62`) —
+ * The text extraction is `toolResultToContent` (`src/tool-registry.ts:66`) —
  * the same function the V2 plugin uses — so MCP and opencode cannot drift.
  * All 15 tools return a plain string today, so nothing beyond the text is lost;
  * `metadata`/`attachments` have no MCP channel on a call result.
+ *
+ * `isError` is only written when true, so a successful result keeps the plain
+ * `{ content: [...] }` shape every MCP client already understands.
  */
-export function toCallToolResult(result: unknown): McpCallToolResult {
-  return { content: [{ type: 'text', text: toolResultToContent(result) }] };
+export function toCallToolResult(
+  result: unknown,
+  options: CallToolResultOptions = {},
+): McpCallToolResult {
+  const mapped: McpCallToolResult = {
+    content: [{ type: 'text', text: toolResultToContent(result) }],
+  };
+  if (options.isError === true) mapped.isError = true;
+  return mapped;
 }
 
 /**
