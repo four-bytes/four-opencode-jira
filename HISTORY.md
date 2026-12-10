@@ -1,5 +1,48 @@
 # Changelog
 
+## [0.15.1] — 2026-12-10
+
+### Fixed
+
+- **The shutdown bound now caps the process, not just the exit code.** On the
+  drain-timeout path `src/mcp.ts` only set `process.exitCode`, so the live handle
+  a wedged `tools/call` owns (a pending Jira socket, a retry timer) kept the
+  process alive past `SHUTDOWN_GRACE_MS` (5 s). After the best-effort flush the
+  timeout path now arms an unref'd `FORCED_EXIT_MS` (300 ms) timer that calls
+  `process.exit(1)`. It is armed on that path only: the success path still sets
+  `process.exitCode`, because `process.exit()` there truncates stdout at 128 KiB
+  (measured). `main()` takes an optional `MainOptions` (registry, `graceMs`,
+  `forceExitMs`, `rootFs`), so the real entry can be run with a wedged tool in a
+  child process.
+- **The EOF tests rebuild from a walk, not a hand-kept list.** `ensureBundle()`
+  in `tests/mcp-stdin-eof.test.ts` named six files and omitted
+  `src/tool-registry.ts` (imported by `src/mcp/adapter.ts` and
+  `src/mcp/server.ts`), so a change there ran against a stale `dist/mcp.js`. The
+  input set is now every `src/**/*.ts` plus `package.json` and
+  `scripts/build.ts`, derived by walking; tests pin the walk, the repo set and
+  the import graph of `src/mcp.ts` and `src/mcp/*`.
+- **The `--root` permission case no longer skips silently under root.**
+  `assertRoot` takes an injectable filesystem accessor, so the denied path is
+  tested unconditionally through the CLI; one real-`chmod` test stays and prints
+  an explicit skip message when it cannot run as root.
+- **The EOF harness clears its watchdog.** The 20 s `CHILD_TIMEOUT_MS` timer is
+  cleared in a `finally` in `exitWithin`, so a successful batch no longer keeps
+  the test process alive for the rest of its budget.
+- **Failure-prefix citations tell the truth.** `FAILURE_PREFIXES` in
+  `src/mcp/server.ts` names the tool files and no longer cites line numbers
+  (they had drifted and some paths were spelled without the `jira-` prefix); the
+  catch-alls `Error:`/`Error ` cover many sites and cite none.
+- **Comments corrected in `src/mcp/args.ts`:** `R_OK` is about reading what sits
+  *beneath* the root (`.opencode/jira.json` and per-call config files; the root
+  itself is never listed), `X_OK` is traversal into it, and the `accessSync`
+  real-ID vs. read effective-ID divergence is stated with the reason it is
+  acceptable (no setuid/setgid binary; the probe is a startup courtesy, not an
+  authorization boundary).
+- New `tests/fixtures/mcp-never-settling.ts` (the real `main`, a tool that never
+  settles and holds a live handle, no abort signal) and a test that proves the
+  process ends within bound + force window, exit 1, with the stderr diagnostic.
+  Deliberately removing the forced exit makes it hang.
+
 ## 0.15.0 — MCP error semantics, readable --root, graceful stdin EOF (#145)
 
 ### Fixed
@@ -11,7 +54,8 @@
   `isError: true` and the message as text (not a JSON-RPC error). Swallowed
   failures are recognised by `FAILURE_PREFIXES` in `src/mcp/server.ts`, one
   explicit documented list measured from the real return statements in
-  `src/tools/` and `src/jira-client.ts` (each entry with its `file:line`).
+  `src/tools/` and `src/jira-client.ts` (the specific prefixes name the tool
+  file; the catch-alls `Error:`/`Error ` cover many sites and cite none).
   Empty answers (`No issues found for JQL: …`, `No users found for …`,
   `No transitions available for …`, the validation report, warnings appended to
   a success) deliberately stay successful results.

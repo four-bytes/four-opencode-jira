@@ -80,6 +80,18 @@ export function parseArgs(argv: string[]): McpArgs {
   return { root, readOnly, listTools, help };
 }
 
+/**
+ * The two filesystem probes `assertRoot` needs, injectable so the
+ * permission-denied path is testable without `chmod` (which is a no-op for
+ * root, and that is why the old root test vanished silently — #148).
+ */
+export interface RootFs {
+  statSync(path: string): { isDirectory(): boolean };
+  accessSync(path: string, mode: number): void;
+}
+
+const realRootFs: RootFs = { statSync, accessSync };
+
 function fileSystemErrorCode(error: unknown): string | undefined {
   if (typeof error !== 'object' || error === null || !('code' in error)) return undefined;
   const code = (error as { code?: unknown }).code;
@@ -92,13 +104,17 @@ function fileSystemErrorCode(error: unknown): string | undefined {
  * answers from the client's cwd — the #82 defect. Refuse to start instead.
  *
  * A directory that merely *exists* is not enough (#145): it must also be
- * searchable and readable (`R_OK | X_OK`). Without that check a chmod-000 root
- * started the server and degraded into "Jira not configured" / "config missing"
- * on every call, which looks like a broken project instead of a broken
- * argument. Both checks run before the transport opens, so the failure is one
- * exit-2 usage error.
+ * searchable and readable. Without that check a chmod-000 root started the
+ * server and degraded into "Jira not configured" / "config missing" on every
+ * call, which looks like a broken project instead of a broken argument. Both
+ * checks run before the transport opens, so the failure is one exit-2 usage
+ * error.
  */
-export function assertRoot(value: string | undefined, cwd = process.cwd()): string {
+export function assertRoot(
+  value: string | undefined,
+  cwd = process.cwd(),
+  fs: RootFs = realRootFs,
+): string {
   if (value === undefined || value.trim() === '') {
     throw new UsageError(
       '--root is required: the server must own the project directory it reports on.\n' +
@@ -108,12 +124,26 @@ export function assertRoot(value: string | undefined, cwd = process.cwd()): stri
 
   const absolute = resolve(cwd, value);
   try {
-    if (!statSync(absolute).isDirectory()) {
+    if (!fs.statSync(absolute).isDirectory()) {
       throw new UsageError(`--root ${absolute} is not a directory.`);
     }
-    // Search permission is what every config read and `.opencode/jira.json`
-    // lookup needs; read permission is what listing needs. Check both here.
-    accessSync(absolute, constants.R_OK | constants.X_OK);
+    // Why both bits, and why on the root itself (#148): `X_OK` is traversal —
+    // entering the root is what every `readFileSync(<root>/.opencode/jira.json)`
+    // and every config lookup needs. `R_OK` is reading what the server reads
+    // *beneath* the root, namely `.opencode/jira.json` (config + credentials
+    // filename) and any file a tool opens per call. The root directory itself is
+    // never listed, so `R_OK` is not about listing. Without the read bit the
+    // process can still enter the root but fails on every config read, which is
+    // the "Jira not configured" degradation this guard exists to prevent.
+    //
+    // `accessSync` is evaluated with the *real* UID/GID, while the later
+    // `readFileSync` calls run with the *effective* IDs. The two differ only for
+    // a setuid/setgid binary, and this CLI is neither; the probe is a startup
+    // courtesy that turns a broken argument into one exit-2 message, not an
+    // authorization boundary, so the divergence is acceptable. Making the probe
+    // effective-ID based would require `process.seteuid` juggling for no gain,
+    // and would still not be a security boundary (#148).
+    fs.accessSync(absolute, constants.R_OK | constants.X_OK);
   } catch (error) {
     if (error instanceof UsageError) throw error;
     const code = fileSystemErrorCode(error);
