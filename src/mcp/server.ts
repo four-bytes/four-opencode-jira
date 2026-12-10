@@ -106,55 +106,51 @@ export const FAILURE_PREFIXES = [
   // a **contract**, not a heuristic. Text that means "failure" starts with one
   // of these prefixes, and a *success* message must therefore not begin with
   // `Error ` — a tool returning successful text that starts with `Error` is a
-  // defect to fix at its source, not a reason to weaken this list.
+  // defect to fix at its source, not a reason to weaken this list. These two
+  // cover many return sites, so they cite none.
   'Error:',
   'Error ',
-  // Integration switched off in `.opencode/jira.json` (both spellings in use):
-  // add-comment.ts:32, create-issue.ts:60, edit-description.ts:27,
-  // get-issue.ts:68, sync-progress.ts:39, transition-issue.ts:31,
-  // get-create-meta.ts:27 and assign-issue.ts:24, get-transitions.ts:23,
-  // search-issues.ts:25, search-users.ts:23, sprint-assign.ts:35,
-  // sprint-list.ts:28.
+  // Integration switched off in `.opencode/jira.json`, in both spellings in use.
+  // The files name the site, not the line: line numbers drift with every edit
+  // (the previous `file:line` citations were already off), and the tool set
+  // carries the guard centrally.
   'Jira integration is disabled in this project.',
   'Jira plugin is disabled.',
-  // Missing credentials, in both wordings:
-  // `Jira not configured. Missing …` (add-comment.ts:45, create-issue.ts:72,
-  // edit-description.ts:39, get-issue.ts:77, sync-progress.ts:58,
-  // transition-issue.ts:44, get-create-meta.ts:30) and
-  // `Jira client not configured.` (assign-issue.ts:27, get-transitions.ts:26,
-  // search-issues.ts:28, search-users.ts:26, sprint-assign.ts:38,
-  // sprint-list.ts:31).
+  // Missing credentials, in both wordings: `Jira not configured. Missing …` in
+  // the tools that need a project, `Jira client not configured.` in the list
+  // tools (`jira-assign-issue.ts`, `jira-get-transitions.ts`,
+  // `jira-search-issues.ts`, `jira-search-users.ts`, `jira-sprint-assign.ts`,
+  // `jira-sprint-list.ts`).
   'Jira not configured.',
   'Jira client not configured.',
-  // Feature switched off although the integration is on: add-comment.ts:36,
-  // sync-progress.ts:43 (comments) and transition-issue.ts:35.
+  // Feature switched off although the integration is on: comments
+  // (`jira-add-comment.ts`, `jira-sync-progress.ts`) and transitions
+  // (`jira-transition-issue.ts`).
   "Comments are disabled in this project's Jira config.",
   "Transitions are disabled in this project's Jira config.",
-  // Backend calls that failed: `Failed to assign …` (assign-issue.ts:33),
-  // `Failed to assign sprint: …` (sprint-assign.ts:57/62),
-  // `Failed to get transitions for …` (get-transitions.ts:31),
-  // `Failed to search users: …` (search-users.ts:31),
-  // `Failed to list sprints: …` (sprint-list.ts:49).
+  // Backend calls that failed: `Failed to assign …`, `Failed to assign sprint: …`,
+  // `Failed to get transitions for …`, `Failed to search users: …` and
+  // `Failed to list sprints: …`.
   'Failed to ',
-  // Enhanced-search failure (search-issues.ts:33); the empty result of the same
-  // tool (`No issues found for JQL: …`, line 38) stays successful.
+  // Enhanced-search failure (`jira-search-issues.ts`); the empty result of the
+  // same tool (`No issues found for JQL: …`) stays successful.
   'Search failed: ',
   // Argument validation before any request is made:
-  // `No valid issue keys given. …` (sprint-assign.ts:31),
-  // `No boardId configured. …` (sprint-list.ts:35),
-  // `Invalid sprint state(s): …` (sprint-list.ts:44).
+  // `No valid issue keys given. …` (jira-sprint-assign.ts),
+  // `No boardId configured. …` (jira-sprint-list.ts),
+  // `Invalid sprint state(s): …` (jira-sprint-list.ts).
   'No valid issue keys given. ',
   'No boardId configured. ',
   'Invalid sprint state(s): ',
-  // `Issue type "Story" not found in project …` (get-create-meta.ts:39); the
+  // `Issue type "Story" not found in project …` (jira-get-create-meta.ts); the
   // success of the same tool starts with `Create metadata for …`.
   'Issue type "',
   // The comment was skipped, so the call did not do what it was asked
-  // (sync-progress.ts:49).
+  // (jira-sync-progress.ts).
   'Rate limit reached: ',
-  // The requested transition does not exist (transition-issue.ts:70). The
+  // The requested transition does not exist (jira-transition-issue.ts). The
   // *empty* answer of the same family (`No transitions available for …`,
-  // transition-issue.ts:57 / get-transitions.ts:35) stays successful.
+  // jira-transition-issue.ts / jira-get-transitions.ts) stays successful.
   'No transition matching "',
   // jira-only (#145): the access profile forbids every mutation
   // (jira-client.ts `blockedMutationMessage`). In practice the tools wrap the

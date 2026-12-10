@@ -16,8 +16,10 @@
  */
 
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import type { ToolDefinition } from '@opencode-ai/plugin';
 
 import { assertRoot, McpConfigError, parseArgs, USAGE, UsageError } from './mcp/args';
+import type { RootFs } from './mcp/args';
 import { buildMcpServer, formatToolListing, planTools } from './mcp/server';
 
 export interface CliIO {
@@ -139,6 +141,40 @@ const armUnrefTimer: WatchdogArmer = (onBound, ms) => {
 };
 
 /**
+ * How long the shutdown keeps trying after the drain bound expired (#148).
+ *
+ * The drain bound alone only sets `process.exitCode`; it does not end anything.
+ * A handler that never settles usually owns the live handle that keeps the loop
+ * alive (a Jira socket, a retry timer), so the process outlives the bound until
+ * that handle goes away. A few hundred milliseconds is enough for the
+ * best-effort stdout flush to finish and is short enough that the 5 s bound
+ * stays a bound.
+ */
+export const FORCED_EXIT_MS = 300;
+
+/**
+ * Last resort for a shutdown timeout: an **unref'd** timer that ends the
+ * process even when a wedged handler owns a live handle (#148).
+ *
+ * Unref'd on purpose: it must never be the reason the loop stays alive, so a
+ * run that drains on its own still exits through `process.exitCode`. Only the
+ * caller decides *when* to arm it (the timeout path); a clean shutdown never
+ * reaches this function.
+ *
+ * `exit` and `arm` are injectable so a unit test can assert the bound and the
+ * exit code without killing the test runner.
+ */
+export function armForcedExit(options: {
+  readonly ms?: number;
+  readonly exit?: (code: number) => void;
+  readonly arm?: WatchdogArmer;
+} = {}): Watchdog {
+  const { ms = FORCED_EXIT_MS, exit = (code: number) => process.exit(code) } = options;
+  const arm = options.arm ?? armUnrefTimer;
+  return arm(() => exit(1), ms);
+}
+
+/**
  * Starts waiting until every response already handed to stdout has left the
  * process.
  *
@@ -231,12 +267,34 @@ function describeError(error: unknown): string {
 }
 
 /**
+ * Injection points for {@link main}.
+ *
+ * The MCP entry is exercised as a child process (the bundle is what a client
+ * runs), so a test cannot swap a wedged tool into the real registry otherwise.
+ * Production callers pass nothing.
+ */
+export interface MainOptions {
+  /** Registry override; defaults to the plugin's own tool map. */
+  readonly registry?: Record<string, ToolDefinition>;
+  /** Bounded wait for in-flight calls; defaults to {@link SHUTDOWN_GRACE_MS}. */
+  readonly graceMs?: number;
+  /** Forced-exit window after the bound expired; defaults to {@link FORCED_EXIT_MS}. */
+  readonly forceExitMs?: number;
+  /** Filesystem accessor `assertRoot` checks the root with; defaults to the real one. */
+  readonly rootFs?: RootFs;
+}
+
+/**
  * Runs the CLI and returns the process exit code.
  *
  * Returning 0 for a *server* run does not exit: the transport keeps the process
  * alive until stdin closes; {@link main} has installed the shutdown handlers.
  */
-export async function main(argv: string[], io: CliIO = defaultIO): Promise<number> {
+export async function main(
+  argv: string[],
+  io: CliIO = defaultIO,
+  options: MainOptions = {},
+): Promise<number> {
   let args;
   try {
     args = parseArgs(argv);
@@ -270,8 +328,8 @@ export async function main(argv: string[], io: CliIO = defaultIO): Promise<numbe
   let root: string;
   let built: ReturnType<typeof buildMcpServer>;
   try {
-    root = assertRoot(args.root);
-    built = buildMcpServer({ root, readOnly: args.readOnly });
+    root = assertRoot(args.root, process.cwd(), options.rootFs);
+    built = buildMcpServer({ root, readOnly: args.readOnly, registry: options.registry });
   } catch (error) {
     if (error instanceof UsageError || error instanceof McpConfigError) {
       io.stderr(`four-opencode-jira-mcp: ${error.message}\n`);
@@ -293,12 +351,13 @@ export async function main(argv: string[], io: CliIO = defaultIO): Promise<numbe
   // In-flight `tools/call` handlers must still be awaited: a piped batch ends
   // stdin right after the last request, and exiting on the spot lost every call
   // response while still reporting success (#145).
+  const graceMs = options.graceMs ?? SHUTDOWN_GRACE_MS;
   let shuttingDown = false;
   const shutdown = (code: number): void => {
     if (shuttingDown) return;
     shuttingDown = true;
     void (async () => {
-      const outcome = await drainInFlight(built.inFlight);
+      const outcome = await drainInFlight(built.inFlight, graceMs);
       // The exit code alone hides how much was lost; capture the count before
       // closing the server so the diagnostic names the real backlog.
       const pending = built.inFlight.size();
@@ -322,7 +381,7 @@ export async function main(argv: string[], io: CliIO = defaultIO): Promise<numbe
       // diagnostic: say that the grace bound expired and how much was running.
       if (outcome === 'timeout') {
         io.stderr(
-          `four-opencode-jira-mcp: shutdown after ${SHUTDOWN_GRACE_MS} ms with ` +
+          `four-opencode-jira-mcp: shutdown after ${graceMs} ms with ` +
             `${pending} call(s) still in flight; exiting 1\n`,
         );
       }
@@ -342,12 +401,22 @@ export async function main(argv: string[], io: CliIO = defaultIO): Promise<numbe
         );
         process.exit(1);
       }
+      if (outcome === 'timeout') {
+        // The bound above only chose the exit code. A wedged handler normally
+        // owns the live handle that kept the loop alive (a pending Jira socket or
+        // a retry timer), so without this the process would outlive the bound
+        // (#148); the timer is unref'd and only armed on this path, so a clean
+        // shutdown still ends through the loop.
+        armForcedExit({ ms: options.forceExitMs });
+        process.exitCode = 1;
+        return;
+      }
       // Never `process.exit()` on the success path: measured in Bun, an exit
       // right after the flush callback still dropped three quarters of a 1 MB
       // response, because the callback fires while the pipe buffer is pending.
       // Setting the code and letting the loop run empty is the only wait that
       // is ordered behind the actual writes.
-      process.exitCode = outcome === 'timeout' ? 1 : code;
+      process.exitCode = code;
     })();
   };
 
