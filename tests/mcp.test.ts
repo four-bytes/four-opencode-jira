@@ -6,7 +6,7 @@
 // the config error path. Runs offline — no Jira, no network.
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -155,11 +155,46 @@ describe('mcp server over an in-memory transport', () => {
         'Jira not configured. Missing environment variables: JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN. ' +
           'Run jira_validate_config to check setup.',
       );
+      // #145: a swallowed failure must reach the model as a failed call.
+      expect(result.isError).toBe(true);
     } finally {
       await conn.close();
       if (saved.baseUrl !== undefined) process.env.JIRA_BASE_URL = saved.baseUrl;
       if (saved.email !== undefined) process.env.JIRA_EMAIL = saved.email;
       if (saved.token !== undefined) process.env.JIRA_API_TOKEN = saved.token;
+    }
+  });
+
+  // jira-only (#145): with `--allow-write` and `profile: "read"` the mutating
+  // tools are advertised in tools/list, and the client refuses every call. That
+  // refusal must arrive as `isError: true`, or the two gates disagree.
+  test('a mutation blocked by profile "read" comes back as isError', async () => {
+    const profileProject = mkdtempSync(join(tmpdir(), 'four-jira-mcp-profile-'));
+    mkdirSync(join(profileProject, '.opencode'), { recursive: true });
+    writeFileSync(
+      join(profileProject, '.opencode', 'jira.json'),
+      JSON.stringify({
+        enabled: true,
+        profile: 'read',
+        baseUrl: 'https://jira.example.invalid',
+        email: 'test@example.invalid',
+        apiToken: 'not-a-real-token',
+      }),
+    );
+
+    const conn = await connect({ root: profileProject, readOnly: false });
+    try {
+      // The block happens before any request, so this stays offline.
+      const result = await conn.client.callTool({
+        name: 'jira_create_issue',
+        arguments: { projectKey: 'SESSION', summary: 'blocked by profile' },
+      });
+
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toContain('Blocked by Jira access profile "read"');
+    } finally {
+      await conn.close();
+      rmSync(profileProject, { recursive: true, force: true });
     }
   });
 
@@ -240,6 +275,25 @@ describe('mcp cli', () => {
     expect(await main(['--root', project, '--nope'], io)).toBe(2);
     expect(err.join('')).toContain('Unknown flag: --nope');
   });
+
+  // #145: exists-but-unreadable was only `stat`-checked, so the server started
+  // and every call degraded into "Jira not configured" / "config missing".
+  test.skipIf(process.getuid?.() === 0)(
+    'exits 2 when --root exists but cannot be read or searched',
+    async () => {
+      const locked = mkdtempSync(join(tmpdir(), 'four-jira-mcp-locked-'));
+      chmodSync(locked, 0o000);
+      try {
+        const { io, out, err } = capture();
+        expect(await main(['--root', locked], io)).toBe(2);
+        expect(out.join('')).toBe('');
+        expect(err.join('')).toContain('permission denied');
+      } finally {
+        chmodSync(locked, 0o700);
+        rmSync(locked, { recursive: true, force: true });
+      }
+    },
+  );
 
   test('--list-tools reports the read-only set and the withheld tools', async () => {
     const { io, out } = capture();
