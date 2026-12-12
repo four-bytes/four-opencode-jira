@@ -27,7 +27,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, extname, join, relative, resolve } from 'node:path';
 
 const repoRoot = join(import.meta.dir, '..');
 const DIST = join(repoRoot, 'dist', 'mcp.js');
@@ -347,11 +347,17 @@ describe('bundle input walk (#148)', () => {
     expect(inputs).toHaveLength(walked.length + 2);
   });
 
-  /** Relative import targets of one file, as absolute `.ts` paths. */
+  /**
+   * Relative import targets of one file, as absolute paths.
+   *
+   * A target that already carries an extension stays as it is: since #144
+   * `src/mcp/server.ts` imports `../../package.json`, and `package.json` is a
+   * bundle input in its own right. Only extensionless targets are `.ts` modules.
+   */
   function relativeImportsOf(file: string): string[] {
     return [...readFileSync(file, 'utf8').matchAll(/from\s+'(\.{1,2}\/[^']+)'/g)].map((match) => {
       const target = resolve(dirname(file), match[1]!);
-      return target.endsWith('.ts') ? target : `${target}.ts`;
+      return extname(target) === '' ? `${target}.ts` : target;
     });
   }
 
