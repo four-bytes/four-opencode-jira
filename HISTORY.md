@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.15.2] — 2026-12-12
+
+### Fixed
+
+- **The MCP handshake no longer misreports the version.** `SERVER_VERSION` in
+  `src/mcp/server.ts` was a hand-synced literal that said `0.14.1`, so
+  `serverInfo.version` was wrong for the last two releases (0.15.0, 0.15.1) —
+  every client that logged the server version logged a stale one. The constant is
+  now read from `package.json` (`import pkg from '../../package.json' with { type:
+  'json' }`, `resolveJsonModule` in `tsconfig.json`), the same shape as
+  four-opencode-git (#136). `Bun.build` inlines the JSON module into
+  `dist/mcp.js`, so the bundle keeps reporting the right version even when it is
+  vendored alone as `server/mcp.js` in four-jira, with no `package.json` beside
+  it; a runtime file read would have failed exactly there. `tests/mcp-server-version.test.ts`
+  pins it at both ends: the constant against `package.json`, the source against
+  reintroducing a literal, and a live stdio `initialize` from a temp dir holding
+  nothing but a copy of the bundle.
+
 ## [0.15.1] — 2026-12-10
 
 ### Fixed

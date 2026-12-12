@@ -22,6 +22,7 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import type { CallToolRequest, CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { ToolDefinition } from '@opencode-ai/plugin';
+import pkg from '../../package.json' with { type: 'json' };
 import { BLOCKED_MUTATION_PREFIX } from '../jira-client';
 import { JIRA_TOOLS } from '../tool-registry';
 import {
@@ -34,8 +35,15 @@ import {
 } from './adapter';
 
 export const SERVER_NAME = 'four-opencode-jira';
-/** Keep in sync with `package.json` (`scripts/build.ts` does not inject it). */
-export const SERVER_VERSION = '0.14.1';
+/**
+ * Read from `package.json` instead of a hand-synced literal (#144).
+ *
+ * `Bun.build` inlines the JSON module: `dist/mcp.js` carries the object literal,
+ * so no `package.json` has to sit next to the bundle. A runtime file read would
+ * break as soon as the bundle is vendored into another repo (four-jira ships
+ * `server/mcp.js` without a package.json beside it).
+ */
+export const SERVER_VERSION = pkg.version;
 
 export interface McpServerOptions {
   /** Absolute project root — becomes every tool's `ctx.directory`. */
